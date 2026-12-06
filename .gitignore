@@ -1,0 +1,42 @@
+# Konfigurasi & Environment (berbeda antara lokal XAMPP dan server hosting)
+/config/database.php
+.env
+.env.*
+
+# File otomatis dari cPanel / Hosting / SSL
+/.htaccess
+/.user.ini
+/.well-known/
+/tokoibtidaiyah.corefive/
+/tokoibtidaiyah.corefive.my.id/
+
+# Database dump & backup
+*.sql
+*.sql.gz
+*.zip
+*.tar.gz
+*.bak
+
+# File log & error
+*.log
+error_log
+php_errorlog
+
+# File upload dinamis (foto produk, kategori, varian, logo toko)
+/uploads/*
+/assets/uploads/*
+!/assets/uploads/.htaccess
+
+# Dependencies & Cache
+/vendor/
+/node_modules/
+*.cache
+
+# OS & Editor / IDE
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
