@@ -699,7 +699,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     <p class="shop-subtitle">Tempat Belanja Kitab MMU Ibtidaiyah</p>
                     <h2 class="shop-title">Jelajahi Katalog Kami</h2>
                     <p class="shop-desc">
-                        Temukan koleksi kitab lengkap dan produk pendidikan MMU Ibtidaiyah terbaik di sini. 
+                        Temukan koleksi kitab Kurikulum MMU Ibtidaiyah Pondok Pesantren Sidogiri. 
                         Belanja lebih mudah, aman, dan nyaman dari mana saja!
                     </p>
                     <a href="<?= BASE_URL ?>/shop/index.php" class="btn-shop-large">
