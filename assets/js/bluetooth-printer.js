@@ -219,9 +219,9 @@ class BluetoothPrinter {
         // Divider
         lineDashed();
 
-        // Info Transaksi
+        // Info Transaksi (judul rata kiri, isi rata kanan)
         push(CMD_ALIGN_LEFT);
-        formatRowLn(data.invoice_number || '-', "Ksr: " + (data.cashier_name || 'Owner'));
+        formatRowLn("No.Inv", data.invoice_number || '-');
 
         let dateStr = "";
         if (data.date) {
@@ -233,15 +233,14 @@ class BluetoothPrinter {
                 dateStr = String(data.date);
             }
         }
+        formatRowLn("Tgl", dateStr || '-');
+        formatRowLn("Kasir", data.cashier_name || 'Owner');
+
         let custName = data.customer_name || "Umum";
-        if (data.customer_type) {
+        if (data.customer_type && data.customer_type.toLowerCase() !== custName.toLowerCase()) {
             custName += " (" + data.customer_type + ")";
         }
-        formatRowLn(dateStr, "Plg: " + custName);
-
-        if (data.price_type_name) {
-            formatRowLn("Tipe Harga: " + data.price_type_name, "");
-        }
+        formatRowLn("Plg", custName);
 
         lineDashed();
 
@@ -251,9 +250,6 @@ class BluetoothPrinter {
                 let name = (index + 1) + ". " + item.product_name;
                 if (item.variation_name) {
                     name += " (" + item.variation_name + ")";
-                }
-                if (item.price_type && item.price_type !== (data.price_type_name || 'Umum') && item.price_type !== 'Default') {
-                    name += " [" + item.price_type + "]";
                 }
                 textLn(name);
 

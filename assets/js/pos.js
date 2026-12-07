@@ -1581,9 +1581,19 @@ function getReceiptCSS() {
         .receipt-meta-row {
             display: flex;
             justify-content: space-between;
+            align-items: flex-start;
+            gap: 8px;
             font-size: 10px;
             margin-bottom: 2px;
             color: #333;
+        }
+        .receipt-meta-row span:first-child {
+            text-align: left;
+            flex-shrink: 0;
+        }
+        .receipt-meta-row span:last-child {
+            text-align: right;
+            word-break: break-word;
         }
         .receipt-item {
             margin-bottom: 4px;
@@ -1655,18 +1665,17 @@ function generateReceiptPrintHTML(data) {
     const storeName = escHtml(data.store_name || 'TokoIbtidaiyah');
     const storePhone = data.store_phone ? escHtml(data.store_phone) : '';
     const cashier = escHtml(data.cashier_name || 'Owner');
-    const customer = escHtml(data.customer_name || 'Umum');
-    const customerType = escHtml(data.customer_type || 'Umum');
-    const priceTypeName = escHtml(data.price_type_name || 'Umum');
+    const rawCustomer = data.customer_name || 'Umum';
+    const rawCustomerType = data.customer_type || '';
+    const customerDisplay = (rawCustomerType && rawCustomerType.toLowerCase() !== rawCustomer.toLowerCase())
+        ? `${escHtml(rawCustomer)} (${escHtml(rawCustomerType)})`
+        : escHtml(rawCustomer);
 
     // Items
     const itemsHtml = data.items.map((item, index) => {
-        const itemType = (item.price_type && item.price_type !== 'Default' && item.price_type !== priceTypeName)
-            ? ` <span style="font-size:9px; color:#666;">[${escHtml(item.price_type)}]</span>`
-            : '';
         return `
         <div class="receipt-item">
-            <div class="receipt-item-name">${index + 1}. ${escHtml(item.product_name)}${item.variation_name ? ' (' + escHtml(item.variation_name) + ')' : ''}${itemType}</div>
+            <div class="receipt-item-name">${index + 1}. ${escHtml(item.product_name)}${item.variation_name ? ' (' + escHtml(item.variation_name) + ')' : ''}</div>
             <div class="receipt-item-details">
                 <span>${item.qty} x ${formatRupiah(item.unit_price)}</span>
                 <span>${formatRupiah(item.subtotal)}</span>
@@ -1720,7 +1729,9 @@ function generateReceiptPrintHTML(data) {
             #receiptPrint .receipt-store-name { font-weight: bold; font-size: 13px; margin-bottom: 2px; color: #002244; }
             #receiptPrint .receipt-store-contact { font-size: 10px; color: #555; }
             #receiptPrint .receipt-divider { border: none; border-top: 1px dashed #ccc; margin: 6px 0; }
-            #receiptPrint .receipt-meta-row { display: flex; justify-content: space-between; font-size: 10px; margin-bottom: 2px; color: #333; }
+            #receiptPrint .receipt-meta-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; font-size: 10px; margin-bottom: 2px; color: #333; }
+            #receiptPrint .receipt-meta-row span:first-child { text-align: left; flex-shrink: 0; }
+            #receiptPrint .receipt-meta-row span:last-child { text-align: right; word-break: break-word; }
             #receiptPrint .receipt-item { margin-bottom: 4px; text-align: left; }
             #receiptPrint .receipt-item-name { display: block; font-size: 11px; word-break: break-word; margin-bottom: 3px; color: #222; }
             #receiptPrint .receipt-item-details { display: flex; clear: both; justify-content: space-between; align-items: flex-start; gap: 4px; font-size: 10px; color: #555; }
@@ -1744,15 +1755,20 @@ function generateReceiptPrintHTML(data) {
             <hr class="receipt-divider">
             
             <div class="receipt-meta-row">
-                <span>${data.invoice_number || '-'}</span>
-                <span>Ksr: ${cashier}</span>
+                <span>No.Inv</span>
+                <span>${escHtml(data.invoice_number || '-')}</span>
             </div>
             <div class="receipt-meta-row">
+                <span>Tgl</span>
                 <span>${dateStr}</span>
-                <span>Plg: ${customer} (${customerType})</span>
             </div>
             <div class="receipt-meta-row">
-                <span>Tipe Harga: <strong>${priceTypeName}</strong></span>
+                <span>Kasir</span>
+                <span>${cashier}</span>
+            </div>
+            <div class="receipt-meta-row">
+                <span>Plg</span>
+                <span>${customerDisplay}</span>
             </div>
             
             <hr class="receipt-divider">

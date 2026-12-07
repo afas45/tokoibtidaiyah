@@ -195,16 +195,27 @@ $receiptFooter = getSetting('receipt_footer', 'Terima kasih atas kunjungan Anda'
     
     <div class="dashed-line"></div>
     
-    <div class="flex-between" style="font-size:10px; margin-bottom:2px;">
-        <span><?= h($sale['invoice_number']) ?></span>
-        <span>Ksr: <?= h($cashierName) ?></span>
+    <?php
+    $thermalCustName = $shipping ? $shipping['recipient_name'] : $sale['display_customer_name'];
+    $thermalCustDisplay = ($customerPriceType && strcasecmp($customerPriceType, (string)$thermalCustName) !== 0)
+        ? $thermalCustName . ' (' . $customerPriceType . ')'
+        : $thermalCustName;
+    ?>
+    <div class="flex-between" style="font-size:10px; margin-bottom:2px; gap:8px;">
+        <span style="text-align:left; flex-shrink:0;">No.Inv</span>
+        <span style="text-align:right; word-break:break-word;"><?= h($sale['invoice_number']) ?></span>
     </div>
-    <div class="flex-between" style="font-size:10px; margin-bottom:2px;">
-        <span><?= date('d/m/Y H:i', strtotime($sale['created_at'])) ?></span>
-        <span>Plg: <?= h($shipping ? $shipping['recipient_name'] : $sale['display_customer_name']) ?> (<?= h($customerPriceType) ?>)</span>
+    <div class="flex-between" style="font-size:10px; margin-bottom:2px; gap:8px;">
+        <span style="text-align:left; flex-shrink:0;">Tgl</span>
+        <span style="text-align:right;"><?= date('d/m/Y H:i', strtotime($sale['created_at'])) ?></span>
     </div>
-    <div class="flex-between <?= $shipping ? 'mb-2' : 'mb-4' ?>" style="font-size:10px;">
-        <span>Tipe Harga: <strong><?= h($salePriceType) ?></strong></span>
+    <div class="flex-between" style="font-size:10px; margin-bottom:2px; gap:8px;">
+        <span style="text-align:left; flex-shrink:0;">Kasir</span>
+        <span style="text-align:right; word-break:break-word;"><?= h($cashierName) ?></span>
+    </div>
+    <div class="flex-between <?= ($shipping || $isDropship) ? 'mb-2' : 'mb-4' ?>" style="font-size:10px; gap:8px;">
+        <span style="text-align:left; flex-shrink:0;">Plg</span>
+        <span style="text-align:right; word-break:break-word;"><?= h($thermalCustDisplay) ?></span>
     </div>
     <?php if ($isDropship): ?>
     <div class="flex-between mb-2" style="font-size:10px;">
@@ -245,7 +256,7 @@ $receiptFooter = getSetting('receipt_footer', 'Terima kasih atas kunjungan Anda'
         $totalQty += $item['qty'];
     ?>
         <div class="mb-2" style="font-size:11px;">
-            <div style="margin-bottom: 3px; text-align: left;"><?= $index + 1 ?>. <?= h($item['product_name']) ?><?= $item['variation_name'] ? ' ('.h($item['variation_name']).')' : '' ?><?= (!empty($item['price_type']) && $item['price_type'] !== $salePriceType) ? ' ['.h($item['price_type']).']' : '' ?></div>
+            <div style="margin-bottom: 3px; text-align: left;"><?= $index + 1 ?>. <?= h($item['product_name']) ?><?= $item['variation_name'] ? ' ('.h($item['variation_name']).')' : '' ?></div>
             <div class="flex-between" style="font-size:10px; color:#555;">
                 <span><?= $item['qty'] ?> x <?= formatRupiah($item['unit_price']) ?></span>
                 <span class="text-bold" style="color:#000;"> <?= formatRupiah($item['subtotal']) ?></span>
