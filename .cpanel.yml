@@ -1,0 +1,7 @@
+---
+deployment:
+  tasks:
+    - export DEPLOYPATH=/home/jsnimmnm/tokoibtidaiyah.corefive.my.id/
+    - /bin/mkdir -p $DEPLOYPATH
+    - /bin/cp -R * $DEPLOYPATH
+    - /bin/mkdir -p ${DEPLOYPATH}uploads/products ${DEPLOYPATH}uploads/settings ${DEPLOYPATH}uploads/variants ${DEPLOYPATH}assets/uploads/categories
