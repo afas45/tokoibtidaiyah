@@ -110,3 +110,8 @@ define('ROLE_PELANGGAN', 4);
 require_once CONFIG_PATH . '/database.php';
 require_once INCLUDES_PATH . '/helpers.php';
 require_once INCLUDES_PATH . '/auth.php';
+
+// Jalankan auto-migration skema database (aman untuk hosting meski config/database.php di-ignore Git)
+if (function_exists('ensureWarehouseSchema')) {
+    ensureWarehouseSchema(Database::conn());
+}

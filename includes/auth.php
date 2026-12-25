@@ -155,6 +155,10 @@ function getCurrentUser() {
 function hasRole($roles) {
     if (!isLoggedIn()) return false;
     
+    if (function_exists('ensureWarehouseSchema')) {
+        ensureWarehouseSchema();
+    }
+
     // Pemilik always has access
     if (isOwner()) return true;
     

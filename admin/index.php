@@ -7,6 +7,7 @@ require_once __DIR__ . '/../config/app.php';
 requireRole(['Pemilik', 'Admin']);
 
 $db = Database::conn();
+ensureWarehouseSchema($db);
 $pageTitle = 'Dashboard';
 
 // =============================================

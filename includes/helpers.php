@@ -186,8 +186,17 @@ function ensureWarehouseSchema(?PDO $db = null): void {
 
         $verStmt = $db->prepare("SELECT setting_value FROM settings WHERE setting_key = 'warehouse_schema_version' LIMIT 1");
         $verStmt->execute();
-        if ((int)$verStmt->fetchColumn() >= 2) {
+        if ((int)$verStmt->fetchColumn() >= 3) {
             return;
+        }
+
+        if (empty($db->query("SHOW COLUMNS FROM sales LIKE 'price_type_name'")->fetchAll())) {
+            $db->exec("ALTER TABLE sales ADD COLUMN price_type_name VARCHAR(50) DEFAULT 'Umum' AFTER customer_name");
+            $db->exec("UPDATE sales s LEFT JOIN customers c ON s.customer_id = c.id LEFT JOIN price_types pt ON c.price_type_id = pt.id SET s.price_type_name = COALESCE(pt.name, 'Umum') WHERE s.price_type_name IS NULL OR s.price_type_name = 'Umum'");
+        }
+
+        if (empty($db->query("SHOW COLUMNS FROM sale_details LIKE 'price_type'")->fetchAll())) {
+            $db->exec("ALTER TABLE sale_details ADD COLUMN price_type VARCHAR(50) DEFAULT 'Umum' AFTER variation_name");
         }
 
         if (empty($db->query("SHOW COLUMNS FROM product_variations LIKE 'warehouse_stock'")->fetchAll())) {
@@ -273,7 +282,7 @@ function ensureWarehouseSchema(?PDO $db = null): void {
         // Berikan akses menu_gudang & menu_pesanan_massal ke role Admin (role_id = 2)
         $db->exec("INSERT IGNORE INTO role_permissions (role_id, permission_key) VALUES (2, 'menu_gudang'), (2, 'menu_pesanan_massal')");
 
-        $db->prepare("INSERT INTO settings (setting_key, setting_value, description) VALUES ('warehouse_schema_version', '2', 'Versi skema stok gudang, rak toko & pesanan massal') ON DUPLICATE KEY UPDATE setting_value = '2'")
+        $db->prepare("INSERT INTO settings (setting_key, setting_value, description) VALUES ('warehouse_schema_version', '3', 'Versi skema stok gudang, rak toko & pesanan massal') ON DUPLICATE KEY UPDATE setting_value = '3'")
            ->execute();
     } catch (PDOException $e) {
         error_log('Warehouse schema migration warning: ' . $e->getMessage());
