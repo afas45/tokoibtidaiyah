@@ -180,6 +180,8 @@ function hasRole($roles) {
         $permission = 'menu_setoran';
     } elseif ($currentPage === 'online_orders.php' || $currentPage === 'print_shipping_label.php') {
         $permission = 'menu_pesanan_online';
+    } elseif ($currentPage === 'bulk_orders.php') {
+        $permission = 'menu_pesanan_massal';
     } elseif ($currentPage === 'print_invoice.php') {
         return hasPermission('action_print_receipt') || hasPermission('menu_laporan');
     } elseif ($currentPage === 'products.php' || $currentPage === 'variations.php') {
@@ -198,6 +200,8 @@ function hasRole($roles) {
         $permission = 'menu_pembelian';
     } elseif ($currentPage === 'delivery_notes.php' || $currentPage === 'print_dn.php') {
         $permission = 'menu_surat_jalan';
+    } elseif ($currentPage === 'warehouse.php') {
+        $permission = 'menu_gudang';
     } elseif ($currentPage === 'stock_opname.php' || $currentPage === 'print_opname.php') {
         $permission = 'menu_opname';
     } elseif ($currentPage === 'import.php') {
@@ -240,6 +244,7 @@ function hasPermission($permission) {
     static $userPermsCache = [];
     if (!isset($userPermsCache[$roleId])) {
         $db = Database::conn();
+        ensureWarehouseSchema($db);
         try {
             $stmt = $db->prepare("SELECT permission_key FROM role_permissions WHERE role_id = ?");
             $stmt->execute([$roleId]);

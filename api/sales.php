@@ -149,12 +149,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt->execute([$invoiceNumber, $customerId, $customerName, $priceType, $cashierId, $saleSource, $totalAmount, $discountAmount, $grandTotal, $status, $notes]);
             $saleId = $db->lastInsertId();
             
-            // Insert sale details & reduce stock
+            // Insert sale details & reduce stock (POS selalu mengurangi stok Rak Toko / stock_qty)
             foreach ($processedItems as $item) {
-                $stmt = $db->prepare("INSERT INTO sale_details (sale_id, product_variation_id, product_name, variation_name, price_type, qty, unit_price) VALUES (?,?,?,?,?,?,?)");
-                $stmt->execute([$saleId, $item['variation_id'], $item['product_name'], $item['variation_name'], $item['price_type'], $item['qty'], $item['unit_price']]);
+                $stmt = $db->prepare("INSERT INTO sale_details (sale_id, product_variation_id, product_name, variation_name, price_type, qty, deducted_rack_qty, deducted_warehouse_qty, unit_price) VALUES (?,?,?,?,?,?,?,?,?)");
+                $stmt->execute([$saleId, $item['variation_id'], $item['product_name'], $item['variation_name'], $item['price_type'], $item['qty'], $item['qty'], 0, $item['unit_price']]);
                 
-                // Reduce stock
+                // Reduce rack stock
                 $stmt = $db->prepare("UPDATE product_variations SET stock_qty = stock_qty - ? WHERE id = ?");
                 $stmt->execute([$item['qty'], $item['variation_id']]);
                 
@@ -547,6 +547,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $stock->execute([(int)$detail['product_variation_id']]);
                     if ((int)$stock->fetchColumn() < $delta) throw new Exception("Stok {$detail['product_name']} tidak cukup.");
                     $db->prepare("UPDATE product_variations SET stock_qty = stock_qty - ? WHERE id = ?")->execute([$delta, $detail['product_variation_id']]);
+                    $db->prepare("UPDATE sale_details SET deducted_rack_qty = deducted_rack_qty + ? WHERE id = ?")->execute([$delta, $detailId]);
                     $increasedItems[] = [
                         'product_name' => $detail['product_name'],
                         'variation_name' => $detail['variation_name'],
@@ -555,6 +556,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ];
                 } elseif ($delta < 0) {
                     $db->prepare("UPDATE product_variations SET stock_qty = stock_qty + ? WHERE id = ?")->execute([- $delta, $detail['product_variation_id']]);
+                    $db->prepare("UPDATE sale_details SET deducted_rack_qty = GREATEST(0, deducted_rack_qty - ?) WHERE id = ?")->execute([- $delta, $detailId]);
                 }
                 if ($newQty > 0) {
                     $price = $requested[$detailId]['unit_price'] ?? (float)$detail['unit_price'];
@@ -573,7 +575,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!$variation || (int)$variation['stock_qty'] < $item['qty']) throw new Exception('Produk tambahan tidak tersedia atau stok tidak cukup.');
                 $price = $item['unit_price'] > 0 ? $item['unit_price'] : getSellingPrice($item['variation_id'], $item['qty'], 'Umum');
                 $detailPriceType = $item['price_type'] ?? ($sale['price_type_name'] ?? 'Umum');
-                $db->prepare("INSERT INTO sale_details (sale_id, product_variation_id, product_name, variation_name, price_type, qty, unit_price) VALUES (?,?,?,?,?,?,?)")->execute([$saleId, $item['variation_id'], $variation['product_name'], $variation['variation_name'], $detailPriceType, $item['qty'], $price]);
+                $db->prepare("INSERT INTO sale_details (sale_id, product_variation_id, product_name, variation_name, price_type, qty, deducted_rack_qty, deducted_warehouse_qty, unit_price) VALUES (?,?,?,?,?,?,?,?,?)")->execute([$saleId, $item['variation_id'], $variation['product_name'], $variation['variation_name'], $detailPriceType, $item['qty'], $item['qty'], 0, $price]);
                 $db->prepare("UPDATE product_variations SET stock_qty = stock_qty - ? WHERE id = ?")->execute([$item['qty'], $item['variation_id']]);
                 $totalAmount += $item['qty'] * $price;
                 $addedItems[] = [
@@ -793,15 +795,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
             
-            // If cancelling confirmed order: restore stock
-            if ($newStatus === 'Cancelled' && in_array($sale['status'], ['Confirmed', 'Processing', 'Ready'])) {
-                $stmt = $db->prepare("SELECT sd.product_variation_id, sd.qty FROM sale_details sd WHERE sd.sale_id = ?");
+            // If cancelling order: restore stock to Rack / Warehouse
+            if ($newStatus === 'Cancelled' && in_array($sale['status'], ['Pending', 'Confirmed', 'Processing', 'Ready'])) {
+                $stmt = $db->prepare("SELECT sd.product_variation_id, sd.qty, sd.deducted_rack_qty, sd.deducted_warehouse_qty FROM sale_details sd WHERE sd.sale_id = ?");
                 $stmt->execute([$saleId]);
                 $items = $stmt->fetchAll();
                 
                 foreach ($items as $item) {
-                    $db->prepare("UPDATE product_variations SET stock_qty = stock_qty + ? WHERE id = ?")
-                       ->execute([$item['qty'], $item['product_variation_id']]);
+                    restoreSaleItemStock($db, $item);
                 }
             }
             

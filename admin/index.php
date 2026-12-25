@@ -65,10 +65,10 @@ $todayTransactions = $stmt->fetchColumn();
 $stmt = $db->query("SELECT COUNT(*) FROM receivables WHERE due_date <= CURDATE() AND status != 'Paid'");
 $overdueReceivables = $stmt->fetchColumn();
 
-// Stok menipis (Total stok SKU Induk < 3)
+// Stok menipis (Total stok Gudang + Rak Toko SKU Induk < 3)
 $stmt = $db->query("
     SELECT COUNT(*) FROM (
-        SELECT p.id, COALESCE(SUM(pv.stock_qty), 0) as total_stock 
+        SELECT p.id, COALESCE(SUM(pv.stock_qty + COALESCE(pv.warehouse_stock, 0)), 0) as total_stock 
         FROM products p 
         LEFT JOIN product_variations pv ON p.id = pv.product_id 
         WHERE p.is_active = 1 

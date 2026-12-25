@@ -8,6 +8,7 @@ require_once __DIR__ . '/../config/app.php';
 requireRole(['Pemilik', 'Admin']);
 
 $db = Database::conn();
+ensureWarehouseSchema($db);
 $pageTitle = 'Monitor Stok';
 $breadcrumbs = [['label' => 'Monitor Stok']];
 
@@ -42,7 +43,7 @@ if (isset($_GET['export'])) {
     header('Content-Disposition: attachment; filename=monitor_stok_' . date('Ymd_His') . '.xls');
     
     echo '<table border="1">';
-    echo '<tr><th style="background:#f8f9fa;">Produk</th><th style="background:#f8f9fa;">Varian</th><th style="background:#f8f9fa;">SKU Varian</th><th style="background:#f8f9fa;">Stok Masuk</th><th style="background:#f8f9fa;">Stok Laku</th><th style="background:#f8f9fa;">Sisa Stok</th></tr>';
+    echo '<tr><th style="background:#f8f9fa;">Produk</th><th style="background:#f8f9fa;">Varian</th><th style="background:#f8f9fa;">SKU Varian</th><th style="background:#f8f9fa;">Stok Masuk</th><th style="background:#f8f9fa;">Stok Laku</th><th style="background:#f8f9fa;">Stok Gudang</th><th style="background:#f8f9fa;">Stok Rak Toko</th><th style="background:#f8f9fa;">Total Stok</th></tr>';
 
     $wE = "WHERE 1=1";
     $pE = [];
@@ -52,14 +53,14 @@ if (isset($_GET['export'])) {
         $pE[] = "%$fSearch%"; $pE[] = "%$fSearch%"; $pE[] = "%$fSearch%";
     }
     if ($fStockStatus === 'in_stock') {
-        $wE .= " AND pv.stock_qty > 0";
+        $wE .= " AND (pv.stock_qty + COALESCE(pv.warehouse_stock, 0)) > 0";
     } elseif ($fStockStatus === 'out_of_stock') {
-        $wE .= " AND pv.stock_qty <= 0";
+        $wE .= " AND (pv.stock_qty + COALESCE(pv.warehouse_stock, 0)) <= 0";
     }
 
     $rows = $db->prepare("
         SELECT p.name as product_name,
-               pv.variation_name, pv.sku, pv.stock_qty,
+               pv.variation_name, pv.sku, pv.stock_qty, COALESCE(pv.warehouse_stock, 0) as warehouse_stock,
                COALESCE(SUM(CASE WHEN sl.change_type IN ('restok','opname') AND sl.qty_change > 0 THEN sl.qty_change ELSE 0 END),0) as stok_masuk,
                COALESCE(SUM(CASE WHEN sl.change_type = 'penjualan' THEN ABS(sl.qty_change) ELSE 0 END),0) as stok_laku
         FROM product_variations pv
@@ -71,13 +72,16 @@ if (isset($_GET['export'])) {
     ");
     $rows->execute($pE);
     while ($r = $rows->fetch()) {
+        $tot = (int)$r['warehouse_stock'] + (int)$r['stock_qty'];
         echo '<tr>';
         echo '<td>' . htmlspecialchars($r['product_name']) . '</td>';
         echo '<td>' . htmlspecialchars($r['variation_name']) . '</td>';
         echo '<td>' . htmlspecialchars($r['sku']) . '</td>';
         echo '<td>' . $r['stok_masuk'] . '</td>';
         echo '<td>' . $r['stok_laku'] . '</td>';
-        echo '<td>' . $r['stock_qty'] . '</td>';
+        echo '<td>' . (int)$r['warehouse_stock'] . '</td>';
+        echo '<td>' . (int)$r['stock_qty'] . '</td>';
+        echo '<td>' . $tot . '</td>';
         echo '</tr>';
     }
     echo '</table>';
@@ -199,28 +203,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
     $userId = getCurrentUser()['id'] ?? null;
 
-    // --- Opname: set sisa stok aktual ---
+    // --- Opname: set sisa stok aktual (Rak Toko / Gudang) ---
     if ($action === 'opname') {
         $varId    = (int)$_POST['var_id'];
         $newStock = max(0, (int)$_POST['new_stock']);
+        $location = ($_POST['location'] ?? 'rak') === 'gudang' ? 'gudang' : 'rak';
         $note     = sanitize($_POST['note'] ?? 'Opname stok');
 
-        $stmtCur = $db->prepare("SELECT stock_qty FROM product_variations WHERE id = ?");
+        $stockCol = $location === 'gudang' ? 'COALESCE(warehouse_stock, 0)' : 'stock_qty';
+        $stmtCur = $db->prepare("SELECT {$stockCol} FROM product_variations WHERE id = ?");
         $stmtCur->execute([$varId]);
         $curStock = (int)$stmtCur->fetchColumn();
 
         $diff = $newStock - $curStock;
 
-        // Update stok varian
-        $db->prepare("UPDATE product_variations SET stock_qty = ? WHERE id = ?")
-           ->execute([$newStock, $varId]);
+        // Update stok varian pada lokasi terkait
+        if ($location === 'gudang') {
+            $db->prepare("UPDATE product_variations SET warehouse_stock = ? WHERE id = ?")
+               ->execute([$newStock, $varId]);
+        } else {
+            $db->prepare("UPDATE product_variations SET stock_qty = ? WHERE id = ?")
+               ->execute([$newStock, $varId]);
+        }
 
         // Catat log opname
-        $db->prepare("INSERT INTO stock_logs (product_variation_id, qty_change, qty_before, qty_after, change_type, note, created_by)
-                      VALUES (?, ?, ?, ?, 'opname', ?, ?)")
-           ->execute([$varId, $diff, $curStock, $newStock, $note, $userId]);
+        $db->prepare("INSERT INTO stock_logs (product_variation_id, location, qty_change, qty_before, qty_after, change_type, note, created_by)
+                      VALUES (?, ?, ?, ?, ?, 'opname', ?, ?)")
+           ->execute([$varId, $location, $diff, $curStock, $newStock, $note, $userId]);
 
-        flashMessage('success', "Opname berhasil. Stok disesuaikan: {$curStock} → {$newStock} pcs");
+        $locLabel = $location === 'gudang' ? 'Gudang' : 'Rak Toko';
+        flashMessage('success', "Opname {$locLabel} berhasil. Stok disesuaikan: {$curStock} → {$newStock} pcs");
         redirect(BASE_URL . '/admin/stock_monitor.php?' . http_build_query(array_filter(['product_id' => $_POST['product_id_filter'] ?? null, 'search' => $_POST['search_filter'] ?? null])));
     }
 
@@ -318,9 +330,9 @@ if ($fSearch) {
     $params[] = "%$fSearch%"; $params[] = "%$fSearch%"; $params[] = "%$fSearch%";
 }
 if ($fStockStatus === 'in_stock') {
-    $where .= " AND pv.stock_qty > 0";
+    $where .= " AND (pv.stock_qty + COALESCE(pv.warehouse_stock, 0)) > 0";
 } elseif ($fStockStatus === 'out_of_stock') {
-    $where .= " AND pv.stock_qty <= 0";
+    $where .= " AND (pv.stock_qty + COALESCE(pv.warehouse_stock, 0)) <= 0";
 }
 
 $countStmt = $db->prepare("
@@ -342,11 +354,11 @@ if ($fSort === 'varian') {
 } elseif ($fSort === 'stok_laku') {
     $orderBy = "ORDER BY stok_laku $fDir, p.name ASC, pv.variation_name ASC";
 } elseif ($fSort === 'sisa_stok') {
-    $orderBy = "ORDER BY pv.stock_qty $fDir, p.name ASC, pv.variation_name ASC";
+    $orderBy = "ORDER BY (pv.stock_qty + COALESCE(pv.warehouse_stock, 0)) $fDir, p.name ASC, pv.variation_name ASC";
 }
 
 $stmt = $db->prepare("
-    SELECT pv.id as var_id, pv.sku as var_sku, pv.variation_name, pv.stock_qty, pv.image as var_image,
+    SELECT pv.id as var_id, pv.sku as var_sku, pv.variation_name, pv.stock_qty, COALESCE(pv.warehouse_stock, 0) as warehouse_stock, pv.image as var_image,
            p.id as product_id, p.name as product_name, p.image as product_image,
            COALESCE(SUM(CASE WHEN sl.change_type = 'restok' THEN sl.qty_change WHEN sl.change_type = 'opname' AND sl.qty_change > 0 THEN sl.qty_change ELSE 0 END), 0) as stok_masuk,
            COALESCE(SUM(CASE WHEN sl.change_type = 'penjualan' THEN ABS(sl.qty_change) ELSE 0 END), 0) as stok_laku,
@@ -365,7 +377,9 @@ $variantRows = $stmt->fetchAll();
 // Stats global
 $statsRow = $db->query("
     SELECT
-        COALESCE(SUM(stock_qty),0) as total_sisa,
+        COALESCE(SUM(COALESCE(warehouse_stock, 0)), 0) as total_gudang,
+        COALESCE(SUM(stock_qty), 0) as total_rak,
+        COALESCE(SUM(stock_qty + COALESCE(warehouse_stock, 0)), 0) as total_sisa,
         COUNT(*) as total_varian
     FROM product_variations
 ")->fetch();
@@ -459,9 +473,9 @@ include INCLUDES_PATH . '/header.php';
             </svg>
         </div>
         <div class="stat-info">
-            <div class="stat-label">Sisa Stok Semua Varian</div>
+            <div class="stat-label">Total Stok (Gudang + Rak)</div>
             <div class="stat-value"><?= number_format($statsRow['total_sisa']) ?></div>
-            <div class="stat-change">pcs real-time</div>
+            <div class="stat-change">Gudang: <?= number_format($statsRow['total_gudang']) ?> | Rak: <?= number_format($statsRow['total_rak']) ?></div>
         </div>
     </div>
     
@@ -584,9 +598,11 @@ include INCLUDES_PATH . '/header.php';
                             Stok Laku <?= $sortIcon('stok_laku') ?>
                         </a>
                     </th>
+                    <th style="width:1%; white-space:nowrap; text-align:center;">Gudang</th>
+                    <th style="width:1%; white-space:nowrap; text-align:center;">Rak Toko</th>
                     <th style="width:1%; white-space:nowrap; text-align:center;">
                         <a href="<?= htmlspecialchars($buildSortUrl('sisa_stok')) ?>" style="color:inherit; text-decoration:none; display:flex; align-items:center; justify-content:center;">
-                            Sisa Stok <?= $sortIcon('sisa_stok') ?>
+                            Total Stok <?= $sortIcon('sisa_stok') ?>
                         </a>
                     </th>
                     <th style="width:1%; white-space:nowrap; text-align:center;">Aksi</th>
@@ -594,7 +610,9 @@ include INCLUDES_PATH . '/header.php';
             </thead>
             <tbody>
                 <?php foreach ($variantRows as $vr): 
-                    $sisaStock = (int)$vr['stock_qty'];
+                    $rackStock = (int)$vr['stock_qty'];
+                    $whStock   = (int)($vr['warehouse_stock'] ?? 0);
+                    $sisaStock = $rackStock + $whStock;
                     $logCount  = count($recentLogs[$vr['var_id']] ?? []);
                 ?>
                 <tr id="varRow<?= $vr['var_id'] ?>">
@@ -629,6 +647,12 @@ include INCLUDES_PATH . '/header.php';
                         <span class="stock-out"><?= number_format($vr['stok_laku']) ?> pcs</span>
                     </td>
                     <td style="text-align:center; white-space:nowrap;">
+                        <span class="badge badge-info"><?= number_format($whStock) ?> pcs</span>
+                    </td>
+                    <td style="text-align:center; white-space:nowrap;">
+                        <span class="badge badge-success"><?= number_format($rackStock) ?> pcs</span>
+                    </td>
+                    <td style="text-align:center; white-space:nowrap;">
                         <span class="stock-rem stock-ok"><?= number_format($sisaStock) ?> pcs</span>
                     </td>
                     <td style="text-align:center; white-space:nowrap;">
@@ -639,7 +663,8 @@ include INCLUDES_PATH . '/header.php';
                                     "var_id"    => $vr["var_id"],
                                     "var_name"  => ($vr["variation_name"] ?: "Random"),
                                     "prod_name" => $vr["product_name"],
-                                    "cur_stock" => $sisaStock,
+                                    "cur_stock" => $rackStock,
+                                    "wh_stock"  => $whStock,
                                 ]) ?>)'>
                                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
                             </button>
@@ -691,6 +716,13 @@ include INCLUDES_PATH . '/header.php';
                     <div style="color:var(--gray-600); margin-top:4px;">
                         Stok di sistem saat ini: <strong id="opCurrentStock" style="color:var(--primary-700);"></strong> pcs
                     </div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Lokasi Opname <span class="required">*</span></label>
+                    <select name="location" id="opLocation" class="form-control">
+                        <option value="rak">Rak Toko (Kasir)</option>
+                        <option value="gudang">Gudang</option>
+                    </select>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Stok Aktual (setelah dihitung fisik) <span class="required">*</span></label>
@@ -760,27 +792,40 @@ include INCLUDES_PATH . '/header.php';
 const allLogs = <?= json_encode($recentLogs) ?>;
 const typeIcons = {restok:'📥', penjualan:'🛒', adjustment:'🔧', opname:'📋'};
 
+let _opnameStockData = { rak: 0, gudang: 0 };
 function openOpname(data) {
+    _opnameStockData = { rak: data.cur_stock || 0, gudang: data.wh_stock || 0 };
     document.getElementById('opVarId').value    = data.var_id;
     document.getElementById('opProductLabel').textContent = data.prod_name + ' — ' + data.var_name;
-    document.getElementById('opCurrentStock').textContent = data.cur_stock;
-    document.getElementById('opNewStock').value = data.cur_stock;
-    document.getElementById('opnameDiffPreview').style.display = 'none';
+    document.getElementById('opLocation').value = 'rak';
+
+    const syncLocView = () => {
+        const loc = document.getElementById('opLocation').value;
+        const sys = loc === 'gudang' ? _opnameStockData.gudang : _opnameStockData.rak;
+        document.getElementById('opCurrentStock').textContent = sys;
+        document.getElementById('opNewStock').value = sys;
+        document.getElementById('opnameDiffPreview').style.display = 'none';
+    };
+
+    document.getElementById('opLocation').onchange = syncLocView;
+    syncLocView();
     openModal('modalOpname');
 
     // Diff preview
     document.getElementById('opNewStock').oninput = function() {
+        const loc = document.getElementById('opLocation').value;
+        const sys = loc === 'gudang' ? _opnameStockData.gudang : _opnameStockData.rak;
         const newVal = parseInt(this.value) || 0;
-        const diff   = newVal - data.cur_stock;
+        const diff   = newVal - sys;
         const el     = document.getElementById('opnameDiffPreview');
         if (this.value === '') { el.style.display='none'; return; }
         el.style.display = 'block';
         if (diff > 0) {
             el.style.background = '#f0fdf4'; el.style.color = '#15803d';
-            el.textContent = `▲ Stok akan bertambah ${diff} pcs (${data.cur_stock} → ${newVal})`;
+            el.textContent = `▲ Stok akan bertambah ${diff} pcs (${sys} → ${newVal})`;
         } else if (diff < 0) {
             el.style.background = '#fef2f2'; el.style.color = '#dc2626';
-            el.textContent = `▼ Stok akan berkurang ${Math.abs(diff)} pcs (${data.cur_stock} → ${newVal})`;
+            el.textContent = `▼ Stok akan berkurang ${Math.abs(diff)} pcs (${sys} → ${newVal})`;
         } else {
             el.style.background = 'var(--gray-50)'; el.style.color = 'var(--gray-600)';
             el.textContent = `Stok tidak berubah (${newVal} pcs)`;
@@ -795,15 +840,17 @@ function openLogDetail(varId, label) {
     if (!logs.length) {
         html = '<div style="padding:40px; text-align:center; color:var(--gray-400);">Belum ada log stok</div>';
     } else {
-        html = '<table class="table" style="font-size:0.8rem; margin:0;"><thead><tr><th>Tanggal</th><th>Tipe</th><th>Qty</th><th>Sebelum → Sesudah</th><th>Keterangan</th><th>Operator</th></tr></thead><tbody>';
+        html = '<table class="table" style="font-size:0.8rem; margin:0;"><thead><tr><th>Tanggal</th><th>Lokasi</th><th>Tipe</th><th>Qty</th><th>Sebelum → Sesudah</th><th>Keterangan</th><th>Operator</th></tr></thead><tbody>';
         logs.forEach(l => {
             const isPos = l.qty_change >= 0;
             const qtyColor = isPos ? '#15803d' : '#dc2626';
             const typeClass = 'log-' + l.change_type;
+            const locLabel = l.location === 'gudang' ? 'Gudang' : 'Rak Toko';
             const dt = new Date(l.created_at);
             const dateStr = dt.toLocaleDateString('id-ID',{day:'2-digit',month:'2-digit',year:'numeric'}) + ' ' + dt.toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'});
             html += `<tr>
                 <td style="white-space:nowrap;">${dateStr}</td>
+                <td><span class="badge ${l.location === 'gudang' ? 'badge-info' : 'badge-success'}">${locLabel}</span></td>
                 <td><span class="log-pill ${typeClass}">${typeIcons[l.change_type]||''} ${l.change_type}</span></td>
                 <td style="color:${qtyColor}; font-weight:700;">${isPos?'+':''}${l.qty_change}</td>
                 <td style="font-size:0.78rem;">${l.qty_before} → <strong>${l.qty_after}</strong></td>

@@ -5,6 +5,7 @@
 require_once __DIR__ . '/../config/app.php';
 
 $db = Database::conn();
+ensureWarehouseSchema($db);
 $storeName = 'TokoIbtidaiyah';
 
 $search = sanitize($_GET['search'] ?? '');
@@ -74,7 +75,7 @@ $stmt = $db->prepare("
     SELECT
         p.id, p.name, p.image AS prod_image, p.image2 AS prod_image2, p.created_at, p.discount_percent,
         c.name AS category_name,
-        pv.id AS var_id, pv.variation_name, pv.stock_qty, pv.image AS var_image, pv.image2 AS var_image2,
+        pv.id AS var_id, pv.variation_name, (pv.stock_qty + COALESCE(pv.warehouse_stock, 0)) AS stock_qty, pv.image AS var_image, pv.image2 AS var_image2,
         COALESCE(
             (SELECT pp2.selling_price FROM product_prices pp2 JOIN price_types pt2 ON pp2.price_type_id = pt2.id WHERE pp2.product_id = p.id AND pp2.min_qty = 1 AND pt2.name = '$priceType' LIMIT 1),
             (SELECT pp2.selling_price FROM product_prices pp2 JOIN price_types pt2 ON pp2.price_type_id = pt2.id WHERE pp2.product_id = p.id AND pp2.min_qty = 1 AND pt2.name = 'Umum' LIMIT 1),

@@ -5,6 +5,7 @@
 require_once __DIR__ . '/../config/app.php';
 
 $db = Database::conn();
+ensureWarehouseSchema($db);
 $storeName = getSetting('store_name', APP_NAME);
 
 // Handle actions
@@ -18,8 +19,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (isset($_SESSION['shop_cart'][$index])) {
             $varId = $_SESSION['shop_cart'][$index]['variation_id'];
             
-            // Check stock availability
-            $stmt = $db->prepare("SELECT stock_qty FROM product_variations WHERE id = ?");
+            // Check stock availability (Gudang + Rak Toko)
+            $stmt = $db->prepare("SELECT (stock_qty + COALESCE(warehouse_stock, 0)) FROM product_variations WHERE id = ?");
             $stmt->execute([$varId]);
             $stockQty = $stmt->fetchColumn();
             
@@ -75,7 +76,7 @@ if (!empty($_SESSION['shop_cart'])) {
             'product_name' => $var['product_name'],
             'variation_name' => $var['variation_name'],
             'image' => $var['image'] ?: $var['prod_image'],
-            'stock_qty' => $var['stock_qty'],
+            'stock_qty' => (int)$var['stock_qty'] + (int)($var['warehouse_stock'] ?? 0),
             'qty' => $item['qty'],
             'unit_price' => $unitPrice,
             'subtotal' => $subtotal,

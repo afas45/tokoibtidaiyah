@@ -5,6 +5,7 @@
 require_once __DIR__ . '/../config/app.php';
 
 $db = Database::conn();
+ensureWarehouseSchema($db);
 
 $priceType = getCurrentPriceTypeName();
 
@@ -53,7 +54,7 @@ $featuredProducts = $db->query("
     SELECT
         p.id, p.name, p.image AS prod_image, p.image2 AS prod_image2, p.is_featured, p.created_at, p.discount_percent,
         c.name AS category_name,
-        (SELECT SUM(stock_qty) FROM product_variations WHERE product_id = p.id AND is_active = 1) AS stock_qty,
+        (SELECT SUM(stock_qty + COALESCE(warehouse_stock, 0)) FROM product_variations WHERE product_id = p.id AND is_active = 1) AS stock_qty,
         COALESCE(
             (SELECT pp2.selling_price FROM product_prices pp2 JOIN price_types pt2 ON pp2.price_type_id = pt2.id WHERE pp2.product_id = p.id AND pp2.min_qty = 1 AND pt2.name = '$priceType' LIMIT 1),
             (SELECT pp2.selling_price FROM product_prices pp2 JOIN price_types pt2 ON pp2.price_type_id = pt2.id WHERE pp2.product_id = p.id AND pp2.min_qty = 1 AND pt2.name = 'Umum' LIMIT 1),
@@ -75,7 +76,7 @@ $latestProducts = $db->query("
     SELECT
         p.id, p.name, p.image AS prod_image, p.image2 AS prod_image2, p.created_at, p.discount_percent,
         c.name AS category_name,
-        (SELECT SUM(stock_qty) FROM product_variations WHERE product_id = p.id AND is_active = 1) AS stock_qty,
+        (SELECT SUM(stock_qty + COALESCE(warehouse_stock, 0)) FROM product_variations WHERE product_id = p.id AND is_active = 1) AS stock_qty,
         COALESCE(
             (SELECT pp2.selling_price FROM product_prices pp2 JOIN price_types pt2 ON pp2.price_type_id = pt2.id WHERE pp2.product_id = p.id AND pp2.min_qty = 1 AND pt2.name = '$priceType' LIMIT 1),
             (SELECT pp2.selling_price FROM product_prices pp2 JOIN price_types pt2 ON pp2.price_type_id = pt2.id WHERE pp2.product_id = p.id AND pp2.min_qty = 1 AND pt2.name = 'Umum' LIMIT 1),
@@ -97,7 +98,7 @@ $bestSellingProducts = $db->query("
     SELECT
         p.id, p.name, p.image AS prod_image, p.image2 AS prod_image2, p.created_at, p.discount_percent,
         c.name AS category_name,
-        pv.id AS var_id, pv.variation_name, pv.stock_qty, pv.image AS var_image, pv.image2 AS var_image2,
+        pv.id AS var_id, pv.variation_name, (pv.stock_qty + COALESCE(pv.warehouse_stock, 0)) AS stock_qty, pv.image AS var_image, pv.image2 AS var_image2,
         COALESCE(
             (SELECT pp2.selling_price FROM product_prices pp2 JOIN price_types pt2 ON pp2.price_type_id = pt2.id WHERE pp2.product_id = p.id AND pp2.min_qty = 1 AND pt2.name = '$priceType' LIMIT 1),
             (SELECT pp2.selling_price FROM product_prices pp2 JOIN price_types pt2 ON pp2.price_type_id = pt2.id WHERE pp2.product_id = p.id AND pp2.min_qty = 1 AND pt2.name = 'Umum' LIMIT 1),
@@ -110,7 +111,7 @@ $bestSellingProducts = $db->query("
     LEFT JOIN categories c ON p.category_id = c.id
     WHERE p.is_active = 1 AND pv.is_active = 1 AND p.online_visibility = 'show'
     AND (p.category_id IS NULL OR c.online_visibility = 1)
-    AND pv.stock_qty > 0
+    AND (pv.stock_qty + COALESCE(pv.warehouse_stock, 0)) > 0
     AND EXISTS (SELECT 1 FROM product_prices pp JOIN price_types pt ON pp.price_type_id = pt.id WHERE pp.product_id = p.id AND pt.name = '$priceType')
     ORDER BY sold_qty DESC, p.created_at DESC
     LIMIT 10

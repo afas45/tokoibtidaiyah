@@ -6,6 +6,7 @@ require_once __DIR__ . '/../config/app.php';
 requireRole(['Pemilik', 'Admin']);
 
 $db = Database::conn();
+ensureWarehouseSchema($db);
 $pageTitle = 'Surat Jalan';
 $breadcrumbs = [['label' => 'Pembelian', 'url' => BASE_URL . '/admin/purchases.php'], ['label' => 'Surat Jalan']];
 
@@ -17,6 +18,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $purchase_id = (int)$_POST['purchase_id'];
         $sj_number = sanitize($_POST['sj_number'] ?? '');
         $received_date = $_POST['received_date'] ?? date('Y-m-d');
+        $stockLocation = ($_POST['stock_location'] ?? 'gudang') === 'rak' ? 'rak' : 'gudang';
         $items = $_POST['items'] ?? [];
 
         if (empty($sj_number) || empty($items)) {
@@ -32,8 +34,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $receivedMap[(int)$row['product_id']] = (int)$row['total_received'];
                 }
 
-                $stmt = $db->prepare("INSERT INTO delivery_notes (purchase_id, surat_jalan_number, received_date, receiver_id) VALUES (?,?,?,?)");
-                $stmt->execute([$purchase_id, $sj_number, $received_date, $_SESSION['user_id']]);
+                $stmt = $db->prepare("INSERT INTO delivery_notes (purchase_id, surat_jalan_number, received_date, stock_location, receiver_id) VALUES (?,?,?,?,?)");
+                $stmt->execute([$purchase_id, $sj_number, $received_date, $stockLocation, $_SESSION['user_id']]);
                 $dnId = $db->lastInsertId();
 
                 foreach ($items as $item) {
@@ -58,31 +60,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $stmt->execute([$dnId, $prodId, $qtyReceived]);
                     $receivedMap[$prodId] = ($receivedMap[$prodId] ?? 0) + $qtyReceived;
 
-                    // --- UPDATE STOCK (Variation Random/Default) ---
-                    $varStmt = $db->prepare("SELECT id, stock_qty FROM product_variations WHERE product_id = ? ORDER BY id ASC LIMIT 1");
+                    // --- UPDATE STOCK (Gudang atau Rak Toko sesuai pilihan Surat Jalan) ---
+                    $varStmt = $db->prepare("SELECT id, stock_qty, COALESCE(warehouse_stock, 0) AS warehouse_stock FROM product_variations WHERE product_id = ? ORDER BY id ASC LIMIT 1");
                     $varStmt->execute([$prodId]);
                     $variation = $varStmt->fetch();
 
                     if ($variation) {
-                        $oldStock = (int)$variation['stock_qty'];
-                        $newStock = $oldStock + $qtyReceived;
-                        $db->prepare("UPDATE product_variations SET stock_qty = ? WHERE id = ?")
-                           ->execute([$newStock, $variation['id']]);
+                        if ($stockLocation === 'gudang') {
+                            $oldStock = (int)$variation['warehouse_stock'];
+                            $newStock = $oldStock + $qtyReceived;
+                            $db->prepare("UPDATE product_variations SET warehouse_stock = ? WHERE id = ?")
+                               ->execute([$newStock, $variation['id']]);
+                        } else {
+                            $oldStock = (int)$variation['stock_qty'];
+                            $newStock = $oldStock + $qtyReceived;
+                            $db->prepare("UPDATE product_variations SET stock_qty = ? WHERE id = ?")
+                               ->execute([$newStock, $variation['id']]);
+                        }
 
-                        $db->prepare("INSERT INTO stock_logs (product_variation_id, qty_change, qty_before, qty_after, change_type, note, created_by) VALUES (?, ?, ?, ?, 'restok', ?, ?)")
-                           ->execute([$variation['id'], $qtyReceived, $oldStock, $newStock, "Penerimaan Surat Jalan: $sj_number", $_SESSION['user_id']]);
+                        $db->prepare("INSERT INTO stock_logs (product_variation_id, location, qty_change, qty_before, qty_after, change_type, note, created_by) VALUES (?, ?, ?, ?, ?, 'restok', ?, ?)")
+                           ->execute([$variation['id'], $stockLocation, $qtyReceived, $oldStock, $newStock, "Penerimaan Surat Jalan: $sj_number", $_SESSION['user_id']]);
                     } else {
                         $prodStmt = $db->prepare("SELECT sku FROM products WHERE id = ?");
                         $prodStmt->execute([$prodId]);
                         $prod = $prodStmt->fetch();
                         $defSku = ($prod['sku'] ? $prod['sku'] : 'PRD-' . $prodId) . '-DEF';
 
-                        $db->prepare("INSERT INTO product_variations (product_id, sku, variation_name, stock_qty, base_price) VALUES (?, ?, 'Default', ?, 0)")
-                           ->execute([$prodId, $defSku, $qtyReceived]);
+                        $rackInit = $stockLocation === 'rak' ? $qtyReceived : 0;
+                        $whInit = $stockLocation === 'gudang' ? $qtyReceived : 0;
+                        $db->prepare("INSERT INTO product_variations (product_id, sku, variation_name, stock_qty, warehouse_stock, base_price) VALUES (?, ?, 'Default', ?, ?, 0)")
+                           ->execute([$prodId, $defSku, $rackInit, $whInit]);
                         $newVarId = $db->lastInsertId();
 
-                        $db->prepare("INSERT INTO stock_logs (product_variation_id, qty_change, qty_before, qty_after, change_type, note, created_by) VALUES (?, ?, ?, ?, 'restok', ?, ?)")
-                           ->execute([$newVarId, $qtyReceived, 0, $qtyReceived, "Penerimaan Surat Jalan: $sj_number", $_SESSION['user_id']]);
+                        $db->prepare("INSERT INTO stock_logs (product_variation_id, location, qty_change, qty_before, qty_after, change_type, note, created_by) VALUES (?, ?, ?, ?, ?, 'restok', ?, ?)")
+                           ->execute([$newVarId, $stockLocation, $qtyReceived, 0, $qtyReceived, "Penerimaan Surat Jalan: $sj_number", $_SESSION['user_id']]);
                     }
 
                     // --- UPDATE HPP (Modal) ---
@@ -300,6 +311,13 @@ include INCLUDES_PATH . '/header.php';
                     <label class="form-label">Tanggal Terima</label>
                     <input type="date" name="received_date" class="form-control" value="<?= date('Y-m-d') ?>">
                 </div>
+                <div class="form-group">
+                    <label class="form-label">Masuk ke Stok</label>
+                    <select name="stock_location" class="form-control">
+                        <option value="gudang" selected>Gudang (Default)</option>
+                        <option value="rak">Langsung ke Rak Toko</option>
+                    </select>
+                </div>
             </div>
             
             <h4 class="mb-8">Item Diterima</h4>
@@ -377,10 +395,10 @@ include INCLUDES_PATH . '/header.php';
     <div class="card-body" style="padding:0;">
         <div class="table-responsive">
             <table class="table">
-                <thead><tr><th>No. SJ</th><th>No. PO</th><th>Supplier</th><th>Total PO</th><th>Total Diterima</th><th>Selisih</th><th>Tanggal Terima</th><th>Penerima</th><th>Aksi</th></tr></thead>
+                <thead><tr><th>No. SJ</th><th>No. PO</th><th>Supplier</th><th>Masuk Ke</th><th>Total PO</th><th>Total Diterima</th><th>Selisih</th><th>Tanggal Terima</th><th>Penerima</th><th>Aksi</th></tr></thead>
                 <tbody>
                     <?php if (empty($dnList)): ?>
-                        <tr><td colspan="9" class="text-center text-muted" style="padding:40px;">Belum ada surat jalan</td></tr>
+                        <tr><td colspan="10" class="text-center text-muted" style="padding:40px;">Belum ada surat jalan</td></tr>
                     <?php endif; ?>
                     <?php foreach ($dnList as $dn): ?>
                         <?php 
@@ -395,11 +413,19 @@ include INCLUDES_PATH . '/header.php';
                             } else {
                                 $selisihBadge = "<span class='badge' style='background:var(--gray-500);'>Pas (0)</span>";
                             }
+                            $loc = $dn['stock_location'] ?? 'rak';
                         ?>
                         <tr>
                             <td><code class="text-bold"><?= htmlspecialchars($dn['surat_jalan_number']) ?></code></td>
                             <td><code><?= htmlspecialchars($dn['po_number']) ?></code></td>
                             <td><?= htmlspecialchars($dn['supplier_name']) ?></td>
+                            <td>
+                                <?php if ($loc === 'gudang'): ?>
+                                    <span class="badge badge-info">Gudang</span>
+                                <?php else: ?>
+                                    <span class="badge badge-success">Rak Toko</span>
+                                <?php endif; ?>
+                            </td>
                             <td><b><?= $poQty ?></b> item</td>
                             <td><b><?= $sjQty ?></b> item</td>
                             <td><?= $selisihBadge ?></td>

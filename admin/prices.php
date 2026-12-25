@@ -335,7 +335,7 @@ $stmt = $db->prepare("
     SELECT p.id, p.sku, p.name, p.base_price, p.last_base_price, p.image, p.is_active, p.discount_percent,
            c.name as category_name,
            COUNT(DISTINCT pv.id) as var_count,
-           COALESCE(SUM(pv.stock_qty), 0) as total_stock
+           COALESCE(SUM(pv.stock_qty + COALESCE(pv.warehouse_stock, 0)), 0) as total_stock
            $selectSql
     FROM products p
     LEFT JOIN categories c ON c.id = p.category_id

@@ -143,6 +143,7 @@ $storePhone = getSetting('store_phone');
         <div class="info-grid">
             <div class="info-box">
                 <p><strong>No. Opname:</strong> <?= htmlspecialchars($opname['opname_number']) ?></p>
+                <p><strong>Lokasi:</strong> <?= ($opname['location'] ?? 'rak') === 'gudang' ? 'Gudang' : 'Rak Toko' ?></p>
                 <p><strong>Petugas:</strong> <?= htmlspecialchars($opname['user_name']) ?></p>
                 <p><strong>Tanggal:</strong> <?= date('d M Y, H:i', strtotime($opname['created_at'])) ?></p>
             </div>

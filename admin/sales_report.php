@@ -19,14 +19,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         try {
             $db->beginTransaction();
             // Get sale details to return stock
-            $stmt = $db->prepare("SELECT product_variation_id, qty FROM sale_details WHERE sale_id = ?");
+            $stmt = $db->prepare("SELECT product_variation_id, qty, deducted_rack_qty, deducted_warehouse_qty FROM sale_details WHERE sale_id = ?");
             $stmt->execute([$saleId]);
             $items = $stmt->fetchAll();
             
             // Return stock
             foreach ($items as $item) {
-                $db->prepare("UPDATE product_variations SET stock_qty = stock_qty + ? WHERE id = ?")
-                   ->execute([$item['qty'], $item['product_variation_id']]);
+                restoreSaleItemStock($db, $item);
             }
             
             // Delete payments and receivables

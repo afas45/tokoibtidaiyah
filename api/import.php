@@ -587,7 +587,7 @@ if (($exportAction === 'export' || $exportAction === 'export_csv')) {
             fputcsv_decoded($output, ['SKU Induk', 'Nama Produk', 'Kategori', 'Stok', 'Modal', 'Harga', 'Berat (g)', 'Online', 'Deskripsi']);
             $stmt = $db->query("
                 SELECT p.sku as prod_sku, p.name as prod_name, c.name as cat_name, 
-                       SUM(pv.stock_qty) as total_stock, p.base_price, 
+                       SUM(pv.stock_qty + COALESCE(pv.warehouse_stock, 0)) as total_stock, p.base_price, 
                        (SELECT pp.selling_price FROM product_prices pp JOIN price_types pt ON pp.price_type_id = pt.id WHERE pp.product_id = p.id AND pp.label = 'Ecer' AND pt.name = 'Umum' LIMIT 1) as harga_jual,
                        p.weight, p.online_visibility, p.description
                 FROM products p 

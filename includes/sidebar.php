@@ -34,6 +34,15 @@ if (hasPermission('menu_pos')) {
         'active' => ($currentDir === 'pos'),
     ];
 }
+if (hasPermission('menu_pesanan_massal')) {
+    $sidebarItems[] = [
+        'type' => 'link',
+        'label' => 'Pesanan Massal',
+        'url' => BASE_URL . '/admin/bulk_orders.php',
+        'icon' => '<i data-lucide="users" style="width:20px;height:20px;"></i>',
+        'active' => ($currentPage === 'bulk_orders.php'),
+    ];
+}
 if (hasPermission('menu_pesanan_online')) {
     global $db;
     $pendingStmt = $db->query("SELECT COUNT(*) FROM sales WHERE sale_source = 'E-Commerce' AND status = 'Pending'");
@@ -112,6 +121,14 @@ if (!empty($kelolaItems)) {
 
 // 3. Inventaris Section
 $inventarisItems = [];
+if (hasPermission('menu_gudang')) {
+    $inventarisItems[] = [
+        'label' => 'Gudang',
+        'url' => BASE_URL . '/admin/warehouse.php',
+        'icon' => '<i data-lucide="warehouse" style="width:20px;height:20px;"></i>',
+        'active' => ($currentPage === 'warehouse.php'),
+    ];
+}
 if (hasPermission('menu_pembelian')) {
     $inventarisItems[] = [
         'label' => 'Pembelian (PO)',

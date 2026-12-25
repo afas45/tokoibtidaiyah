@@ -84,7 +84,8 @@ $storeAddress = getSetting('store_address', 'Jl. Pendidikan No. 1');
             <strong>KEPADA / PENERIMA:</strong><br>
             <?= h($storeName) ?><br>
             <?= nl2br(h($storeAddress)) ?><br>
-            Penerima: <?= h($dn['receiver_name']) ?>
+            Penerima: <?= h($dn['receiver_name']) ?><br>
+            Masuk ke Stok: <strong><?= ($dn['stock_location'] ?? 'gudang') === 'gudang' ? 'Gudang' : 'Rak Toko' ?></strong>
         </div>
         
         <table class="table">

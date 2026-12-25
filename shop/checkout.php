@@ -6,6 +6,7 @@
 require_once __DIR__ . '/../config/app.php';
 
 $db = Database::conn();
+ensureWarehouseSchema($db);
 $storeName = getSetting('store_name', APP_NAME);
 
 // Must have items in cart
@@ -95,13 +96,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $processedItems = [];
 
         foreach ($_SESSION['shop_cart'] as $item) {
-            $stmt = $db->prepare("SELECT pv.*, p.name as product_name FROM product_variations pv JOIN products p ON pv.product_id = p.id WHERE pv.id = ? FOR UPDATE");
+            $stmt = $db->prepare("SELECT pv.*, COALESCE(pv.warehouse_stock, 0) AS warehouse_stock, p.name as product_name FROM product_variations pv JOIN products p ON pv.product_id = p.id WHERE pv.id = ? FOR UPDATE");
             $stmt->execute([$item['variation_id']]);
             $var = $stmt->fetch();
 
-            if (!$var || $var['stock_qty'] < $item['qty']) {
+            $rackStock = $var ? max(0, (int)$var['stock_qty']) : 0;
+            $warehouseStock = $var ? max(0, (int)$var['warehouse_stock']) : 0;
+            $totalAvailable = $rackStock + $warehouseStock;
+
+            if (!$var || $totalAvailable < $item['qty']) {
                 throw new Exception("Stok {$item['product_name']} tidak cukup.");
             }
+
+            $deductWarehouse = min($warehouseStock, $item['qty']);
+            $deductRack = $item['qty'] - $deductWarehouse;
 
             $priceTypeUser = $_SESSION['price_type_name'] ?? 'Umum';
             $unitPrice = getSellingPrice($var['id'], $item['qty'], $priceTypeUser);
@@ -109,12 +117,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $totalAmount += $subtotal;
 
             $processedItems[] = [
-                'variation_id'  => $var['id'],
-                'product_name'  => $var['product_name'],
-                'variation_name'=> $var['variation_name'],
-                'qty'           => $item['qty'],
-                'unit_price'    => $unitPrice,
-                'subtotal'      => $subtotal,
+                'variation_id'           => $var['id'],
+                'product_name'           => $var['product_name'],
+                'variation_name'         => $var['variation_name'],
+                'qty'                    => $item['qty'],
+                'deducted_rack_qty'      => $deductRack,
+                'deducted_warehouse_qty' => $deductWarehouse,
+                'unit_price'             => $unitPrice,
+                'subtotal'               => $subtotal,
             ];
         }
 
@@ -135,10 +145,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $stmt->execute([$saleId, $recipientName, $recipientPhone, $customerAddress, $courierName, $shippingMethod]);
 
         foreach ($processedItems as $pi) {
-            $stmt = $db->prepare("INSERT INTO sale_details (sale_id, product_variation_id, product_name, variation_name, price_type, qty, unit_price) VALUES (?,?,?,?,?,?,?)");
-            $stmt->execute([$saleId, $pi['variation_id'], $pi['product_name'], $pi['variation_name'], $priceTypeUser, $pi['qty'], $pi['unit_price']]);
+            $stmt = $db->prepare("INSERT INTO sale_details (sale_id, product_variation_id, product_name, variation_name, price_type, qty, deducted_rack_qty, deducted_warehouse_qty, unit_price) VALUES (?,?,?,?,?,?,?,?,?)");
+            $stmt->execute([$saleId, $pi['variation_id'], $pi['product_name'], $pi['variation_name'], $priceTypeUser, $pi['qty'], $pi['deducted_rack_qty'], $pi['deducted_warehouse_qty'], $pi['unit_price']]);
 
-            $db->prepare("UPDATE product_variations SET stock_qty = stock_qty - ? WHERE id = ?")->execute([$pi['qty'], $pi['variation_id']]);
+            $db->prepare("UPDATE product_variations SET warehouse_stock = COALESCE(warehouse_stock, 0) - ?, stock_qty = stock_qty - ? WHERE id = ?")
+               ->execute([$pi['deducted_warehouse_qty'], $pi['deducted_rack_qty'], $pi['variation_id']]);
         }
 
         $db->commit();

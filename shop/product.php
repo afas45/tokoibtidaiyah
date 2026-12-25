@@ -5,6 +5,7 @@
 require_once __DIR__ . '/../config/app.php';
 
 $db = Database::conn();
+ensureWarehouseSchema($db);
 $productId = (int)($_GET['id'] ?? 0);
 
 if (!$productId) {
@@ -83,8 +84,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $_POST['action'] === 'add_to_cart')
         }
     }
     
-    // Check stock availability
-    $stmt = $db->prepare("SELECT stock_qty FROM product_variations WHERE id = ?");
+    // Check stock availability (Gudang + Rak Toko)
+    $stmt = $db->prepare("SELECT (stock_qty + COALESCE(warehouse_stock, 0)) FROM product_variations WHERE id = ?");
     $stmt->execute([$varId]);
     $stockQty = $stmt->fetchColumn();
     
@@ -262,8 +263,9 @@ $showSearch = false; // Sembunyikan search bar di navbar product page
                                     <?php endif; ?>
                                 <?php endif; ?>
                                 
-                                <div style="font-size: 0.875rem; color: <?= $v['stock_qty'] > 0 ? 'var(--success)' : 'var(--danger)' ?>; margin-bottom: 16px;">
-                                    Stok: <?= $v['stock_qty'] ?>
+                                <?php $totalVarStock = (int)$v['stock_qty'] + (int)($v['warehouse_stock'] ?? 0); ?>
+                                <div style="font-size: 0.875rem; color: <?= $totalVarStock > 0 ? 'var(--success)' : 'var(--danger)' ?>; margin-bottom: 16px;">
+                                    Stok: <?= $totalVarStock ?>
                                 </div>
                             </div>
                         <?php endforeach; ?>
@@ -278,8 +280,11 @@ $showSearch = false; // Sembunyikan search bar di navbar product page
                             </div>
                         </div>
                         
+                        <?php
+                        $selectedVarStock = (int)($variations[$selectedIndex]['stock_qty'] ?? 0) + (int)($variations[$selectedIndex]['warehouse_stock'] ?? 0);
+                        ?>
                         <div style="display: flex; gap: 8px;">
-                            <button type="submit" class="btn btn-primary btn-lg" <?= ($variations[0]['stock_qty'] ?? 0) <= 0 ? 'disabled' : '' ?> style="flex:1;">
+                            <button type="submit" class="btn btn-primary btn-lg" <?= $selectedVarStock <= 0 ? 'disabled' : '' ?> style="flex:1;">
                                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
                                 Tambah ke Keranjang
                             </button>

@@ -7,6 +7,7 @@ require_once __DIR__ . '/../config/app.php';
 requireRole(['Pemilik', 'Admin', 'Kasir']);
 
 $db = Database::conn();
+ensureWarehouseSchema($db);
 $pageTitle = 'Pesanan Online';
 $breadcrumbs = [['label' => 'Pesanan Online']];
 
@@ -51,14 +52,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isAjax()) {
                     // Note: Stock was already reduced at checkout, so no need to reduce it again here.
                 }
                 
-                // If cancelling confirmed: restore stock
+                // If cancelling order: restore stock to Rack / Warehouse
                 if ($newStatus === 'Cancelled' && in_array($sale['status'], ['Pending', 'Confirmed', 'Processing', 'Ready', 'Shipped'])) {
-                    $stmt = $db->prepare("SELECT product_variation_id, qty FROM sale_details WHERE sale_id = ?");
+                    $stmt = $db->prepare("SELECT product_variation_id, qty, deducted_rack_qty, deducted_warehouse_qty FROM sale_details WHERE sale_id = ?");
                     $stmt->execute([$saleId]);
                     $items = $stmt->fetchAll();
                     foreach ($items as $item) {
-                        $db->prepare("UPDATE product_variations SET stock_qty = stock_qty + ? WHERE id = ?")
-                           ->execute([$item['qty'], $item['product_variation_id']]);
+                        restoreSaleItemStock($db, $item);
                     }
                 }
                 
@@ -85,14 +85,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isAjax()) {
             $sale = $stmt->fetch();
             
             if ($sale) {
-                // If stock was reduced (Confirmed, Processing, Ready, Shipped, Completed), restore it
-                if (in_array($sale['status'], ['Confirmed', 'Processing', 'Ready', 'Shipped', 'Completed'])) {
-                    $stmt = $db->prepare("SELECT product_variation_id, qty FROM sale_details WHERE sale_id = ?");
+                // If stock was reduced at checkout (Pending..Completed), restore it
+                if (in_array($sale['status'], ['Pending', 'Confirmed', 'Processing', 'Ready', 'Shipped', 'Completed'])) {
+                    $stmt = $db->prepare("SELECT product_variation_id, qty, deducted_rack_qty, deducted_warehouse_qty FROM sale_details WHERE sale_id = ?");
                     $stmt->execute([$saleId]);
                     $items = $stmt->fetchAll();
                     foreach ($items as $item) {
-                        $db->prepare("UPDATE product_variations SET stock_qty = stock_qty + ? WHERE id = ?")
-                           ->execute([$item['qty'], $item['product_variation_id']]);
+                        restoreSaleItemStock($db, $item);
                     }
                 }
                 

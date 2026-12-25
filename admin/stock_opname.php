@@ -7,6 +7,7 @@ require_once __DIR__ . '/../config/app.php';
 requireRole(['Pemilik', 'Admin']);
 
 $db = Database::conn();
+ensureWarehouseSchema($db);
 $pageTitle = 'Opname Produk';
 $breadcrumbs = [['label' => 'Opname Produk']];
 
@@ -21,6 +22,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $db->beginTransaction();
             
             $categoryId = (int)($_POST['category_id'] ?? 0);
+            $opnameLocation = ($_POST['location'] ?? 'rak') === 'gudang' ? 'gudang' : 'rak';
             $notes = sanitize($_POST['notes'] ?? '');
             $physicalStocks = $_POST['physical_stock'] ?? [];
             $variationIds = $_POST['variation_id'] ?? [];
@@ -33,8 +35,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $opnameNumber = generateOpnameNumber();
             
             // Create opname header
-            $stmt = $db->prepare("INSERT INTO stock_opnames (opname_number, user_id, notes, status) VALUES (?, ?, ?, 'Completed')");
-            $stmt->execute([$opnameNumber, $userId, $notes]);
+            $stmt = $db->prepare("INSERT INTO stock_opnames (opname_number, user_id, location, notes, status) VALUES (?, ?, ?, ?, 'Completed')");
+            $stmt->execute([$opnameNumber, $userId, $opnameLocation, $notes]);
             $opnameId = $db->lastInsertId();
             
             $adjustmentCount = 0;
@@ -43,8 +45,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $varId = (int)$varId;
                 $physicalStock = (int)($physicalStocks[$idx] ?? 0);
                 
-                // Get current system stock
-                $stmt = $db->prepare("SELECT stock_qty FROM product_variations WHERE id = ? FOR UPDATE");
+                // Get current system stock by location
+                $stockCol = $opnameLocation === 'gudang' ? 'COALESCE(warehouse_stock, 0)' : 'stock_qty';
+                $stmt = $db->prepare("SELECT {$stockCol} FROM product_variations WHERE id = ? FOR UPDATE");
                 $stmt->execute([$varId]);
                 $systemStock = (int)$stmt->fetchColumn();
                 
@@ -54,15 +57,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 
                 // Adjust stock if different
                 if ($physicalStock !== $systemStock) {
-                    $db->prepare("UPDATE product_variations SET stock_qty = ? WHERE id = ?")
-                       ->execute([$physicalStock, $varId]);
+                    if ($opnameLocation === 'gudang') {
+                        $db->prepare("UPDATE product_variations SET warehouse_stock = ? WHERE id = ?")
+                           ->execute([$physicalStock, $varId]);
+                    } else {
+                        $db->prepare("UPDATE product_variations SET stock_qty = ? WHERE id = ?")
+                           ->execute([$physicalStock, $varId]);
+                    }
+                    $diff = $physicalStock - $systemStock;
+                    $db->prepare("INSERT INTO stock_logs (product_variation_id, location, qty_change, qty_before, qty_after, change_type, note, created_by) VALUES (?, ?, ?, ?, ?, 'opname', ?, ?)")
+                       ->execute([$varId, $opnameLocation, $diff, $systemStock, $physicalStock, "Opname $opnameNumber", $userId]);
                     $adjustmentCount++;
                 }
             }
             
             $db->commit();
-            flashMessage('success', "Opname $opnameNumber berhasil. $adjustmentCount item disesuaikan.");
-            logActivity('Opname', 'Stock', "Opname: $opnameNumber, Adjusted: $adjustmentCount items");
+            $locLabel = $opnameLocation === 'gudang' ? 'Gudang' : 'Rak Toko';
+            flashMessage('success', "Opname {$locLabel} $opnameNumber berhasil. $adjustmentCount item disesuaikan.");
+            logActivity('Opname', 'Stock', "Opname ({$locLabel}): $opnameNumber, Adjusted: $adjustmentCount items");
             
         } catch (Exception $e) {
             $db->rollBack();
@@ -78,6 +90,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // =============================================
 $mode = $_GET['mode'] ?? 'history';
 $selectedCategory = (int)($_GET['category'] ?? 0);
+$opnameLocation = ($_GET['location'] ?? 'rak') === 'gudang' ? 'gudang' : 'rak';
 
 // Get categories for filter
 $categories = $db->query("SELECT id, name FROM categories ORDER BY sort_order, name")->fetchAll();
@@ -103,8 +116,9 @@ if ($mode === 'new') {
         $params[] = $selectedCategory;
     }
     
+    $stockCol = $opnameLocation === 'gudang' ? 'COALESCE(pv.warehouse_stock, 0)' : 'pv.stock_qty';
     $stmt = $db->prepare("
-        SELECT pv.id as variation_id, p.name as product_name, pv.variation_name, pv.sku, pv.stock_qty, 
+        SELECT pv.id as variation_id, p.name as product_name, pv.variation_name, pv.sku, {$stockCol} as stock_qty, 
                c.name as category_name
         FROM product_variations pv
         JOIN products p ON pv.product_id = p.id
@@ -145,13 +159,17 @@ include INCLUDES_PATH . '/header.php';
 <!-- NEW OPNAME FORM -->
 <!-- ========================= -->
 <div class="card" style="margin-bottom:16px;">
-    <div class="card-header">
-        <h3 class="card-title">Filter Kategori</h3>
+    <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <h3 class="card-title">Lokasi &amp; Filter Kategori</h3>
+        <div style="display:flex; gap:6px;">
+            <a href="?mode=new&location=rak&category=<?= $selectedCategory ?>" class="btn btn-sm <?= $opnameLocation === 'rak' ? 'btn-primary' : 'btn-outline' ?>">Rak Toko</a>
+            <a href="?mode=new&location=gudang&category=<?= $selectedCategory ?>" class="btn btn-sm <?= $opnameLocation === 'gudang' ? 'btn-primary' : 'btn-outline' ?>">Gudang</a>
+        </div>
     </div>
     <div class="card-body" style="display:flex; gap:8px; flex-wrap:wrap;">
-        <a href="?mode=new&category=0" class="btn btn-sm <?= $selectedCategory === 0 ? 'btn-primary' : 'btn-outline' ?>">Semua</a>
+        <a href="?mode=new&location=<?= $opnameLocation ?>&category=0" class="btn btn-sm <?= $selectedCategory === 0 ? 'btn-primary' : 'btn-outline' ?>">Semua</a>
         <?php foreach ($categories as $cat): ?>
-            <a href="?mode=new&category=<?= $cat['id'] ?>" class="btn btn-sm <?= $selectedCategory === $cat['id'] ? 'btn-primary' : 'btn-outline' ?>">
+            <a href="?mode=new&location=<?= $opnameLocation ?>&category=<?= $cat['id'] ?>" class="btn btn-sm <?= $selectedCategory === $cat['id'] ? 'btn-primary' : 'btn-outline' ?>">
                 <?= htmlspecialchars($cat['name']) ?>
             </a>
         <?php endforeach; ?>
@@ -159,13 +177,14 @@ include INCLUDES_PATH . '/header.php';
 </div>
 
 <?php if (!empty($products)): ?>
-<form method="POST" onsubmit="return confirm('Simpan dan sesuaikan stok? Aksi ini tidak bisa dibatalkan.')">
+<form method="POST" onsubmit="return confirm('Simpan dan sesuaikan stok <?= $opnameLocation === 'gudang' ? 'Gudang' : 'Rak Toko' ?>? Aksi ini tidak bisa dibatalkan.')">
     <input type="hidden" name="action" value="create_opname">
     <input type="hidden" name="category_id" value="<?= $selectedCategory ?>">
+    <input type="hidden" name="location" value="<?= $opnameLocation ?>">
     
     <div class="card">
         <div class="card-header" style="display:flex; justify-content:space-between; align-items:center;">
-            <h3 class="card-title">Lembar Kerja Opname (<?= count($products) ?> item)</h3>
+            <h3 class="card-title">Lembar Kerja Opname <?= $opnameLocation === 'gudang' ? 'Gudang' : 'Rak Toko' ?> (<?= count($products) ?> item)</h3>
             <div class="form-group" style="margin:0; max-width:300px;">
                 <input type="text" class="form-control" placeholder="Cari produk..." oninput="filterOpnameTable(this.value)">
             </div>
@@ -248,6 +267,7 @@ include INCLUDES_PATH . '/header.php';
                 <thead>
                     <tr>
                         <th>No. Opname</th>
+                        <th>Lokasi</th>
                         <th>Petugas</th>
                         <th>Tanggal</th>
                         <th>Item Dicek</th>
@@ -259,11 +279,18 @@ include INCLUDES_PATH . '/header.php';
                 </thead>
                 <tbody>
                     <?php if (empty($opnameHistory)): ?>
-                        <tr><td colspan="7" class="text-center text-muted" style="padding:40px;">Belum ada riwayat opname</td></tr>
+                        <tr><td colspan="9" class="text-center text-muted" style="padding:40px;">Belum ada riwayat opname</td></tr>
                     <?php else: ?>
                         <?php foreach ($opnameHistory as $op): ?>
                             <tr>
                                 <td><span class="text-bold"><?= htmlspecialchars($op['opname_number']) ?></span></td>
+                                <td>
+                                    <?php if (($op['location'] ?? 'rak') === 'gudang'): ?>
+                                        <span class="badge badge-info">Gudang</span>
+                                    <?php else: ?>
+                                        <span class="badge badge-success">Rak Toko</span>
+                                    <?php endif; ?>
+                                </td>
                                 <td><?= htmlspecialchars($op['user_name']) ?></td>
                                 <td><?= formatTanggal($op['created_at'], true) ?></td>
                                 <td><?= $op['item_count'] ?> item</td>

@@ -121,7 +121,7 @@ async function loadProducts(query = '', category = 0) {
                         <div class="pos-product-name">${escHtml(p.product_name)}</div>
                         ${p.variation_name ? `<div class="pos-product-variant">${escHtml(p.variation_name)}</div>` : ''}
                         <div class="pos-product-price">${formatRupiah(p.selling_price)}</div>
-                        ${p.stock_qty !== null ? `<div class="pos-product-stock ${p.stock_qty <= 5 ? 'low' : ''}">Stok: ${p.stock_qty}</div>` : `<div class="pos-product-stock" style="color: var(--primary-600); font-weight: 600;">Tersedia</div>`}
+                        ${p.stock_qty !== null ? `<div class="pos-product-stock ${p.stock_qty <= 5 ? 'low' : ''}">Stok Rak: ${p.stock_qty}</div>` : `<div class="pos-product-stock" style="color: var(--primary-600); font-weight: 600;">Tersedia</div>`}
                     </div>
                 </div>
             `).join('');

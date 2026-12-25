@@ -7,6 +7,7 @@ require_once __DIR__ . '/../config/app.php';
 requireRole(['Pemilik', 'Admin']);
 
 $db = Database::conn();
+ensureWarehouseSchema($db);
 try { $db->exec("ALTER TABLE products ADD COLUMN discount_percent INT NOT NULL DEFAULT 0 AFTER base_price"); } catch(Exception $e) {}
 try { $db->exec("ALTER TABLE products ADD COLUMN last_base_price DECIMAL(15,2) NOT NULL DEFAULT 0 AFTER base_price"); } catch(Exception $e) {}
 $pageTitle = 'Produk';
@@ -71,9 +72,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 // Add default variation (STD)
                 $varSku = ($sku ?: 'PRD-' . $productId) . '-STD';
                 $stock = (int)($_POST['stock_qty'] ?? 0);
+                $warehouseStock = (int)($_POST['warehouse_stock'] ?? 0);
                 
-                $stmt = $db->prepare("INSERT INTO product_variations (product_id, sku, variation_name, stock_qty, base_price) VALUES (?, ?, ?, ?, ?)");
-                $stmt->execute([$productId, $varSku, 'Random', $stock, $basePrice]);
+                $stmt = $db->prepare("INSERT INTO product_variations (product_id, sku, variation_name, stock_qty, warehouse_stock, base_price) VALUES (?, ?, ?, ?, ?, ?)");
+                $stmt->execute([$productId, $varSku, 'Random', $stock, $warehouseStock, $basePrice]);
                 $varId = $db->lastInsertId();
                 
                 flashMessage('success', 'Produk berhasil ditambahkan. Silakan atur harga di menu Harga Produk.');
@@ -212,10 +214,12 @@ if (array_key_exists($sortBy, $allowedSorts)) {
     $orderBy = "$dbField $order";
 }
 
-// Fetch products with total stock accumulated from all variations
+// Fetch products with total stock accumulated from all variations (Rak + Gudang)
 $stmt = $db->prepare("
     SELECT p.*, c.name as category_name,
-    COALESCE((SELECT SUM(pv.stock_qty) FROM product_variations pv WHERE pv.product_id = p.id), 0) as total_stock,
+    COALESCE((SELECT SUM(pv.stock_qty) FROM product_variations pv WHERE pv.product_id = p.id), 0) as rack_stock,
+    COALESCE((SELECT SUM(COALESCE(pv.warehouse_stock, 0)) FROM product_variations pv WHERE pv.product_id = p.id), 0) as warehouse_stock,
+    COALESCE((SELECT SUM(pv.stock_qty + COALESCE(pv.warehouse_stock, 0)) FROM product_variations pv WHERE pv.product_id = p.id), 0) as total_stock,
     (SELECT pp.selling_price FROM product_prices pp JOIN price_types pt ON pp.price_type_id = pt.id WHERE pp.product_id = p.id AND pp.label = 'Ecer' AND pt.name = 'Ranting' LIMIT 1) as selling_price_eceran,
     (SELECT COUNT(*) FROM product_variations WHERE product_id = p.id) as variation_count
     FROM products p 
@@ -398,9 +402,12 @@ include INCLUDES_PATH . '/header.php';
                                 <td>
                                     <?php 
                                     $totalStock = (int)$prod['total_stock'];
+                                    $rackStock = (int)($prod['rack_stock'] ?? $totalStock);
+                                    $whStock = (int)($prod['warehouse_stock'] ?? 0);
                                     $stockClass = $totalStock < 3 ? 'text-danger text-bold' : 'text-bold';
                                     ?>
                                     <span class="<?= $stockClass ?>"><?= formatNumber($totalStock) ?> pcs</span>
+                                    <div class="text-xs text-muted">Rak: <?= formatNumber($rackStock) ?> | Gdg: <?= formatNumber($whStock) ?></div>
                                 </td>
                                 <td>
                                     <?php if ($prod['is_active']): ?>
@@ -480,8 +487,12 @@ include INCLUDES_PATH . '/header.php';
                         </select>
                     </div>
                     <div class="form-group" id="newProductFields" style="flex: 1;">
-                        <label class="form-label">Stok Awal</label>
+                        <label class="form-label">Stok Rak Awal</label>
                         <input type="number" name="stock_qty" class="form-control" value="0" min="0">
+                    </div>
+                    <div class="form-group" id="newWarehouseFields" style="flex: 1;">
+                        <label class="form-label">Stok Gudang Awal</label>
+                        <input type="number" name="warehouse_stock" class="form-control" value="0" min="0">
                     </div>
                 </div>
                 
@@ -571,12 +582,18 @@ function resetProductForm() {
     document.getElementById('productActive').checked = true;
     document.getElementById('productOnline').checked = true;
     
-    // Reset Stok Awal field
+    // Reset Stok Rak & Gudang Awal fields
     const stockField = document.getElementById('newProductFields');
     stockField.style.display = 'block';
     const stockInput = stockField.querySelector('input[name="stock_qty"]');
     stockInput.removeAttribute('readonly');
-    stockField.querySelector('label').textContent = 'Stok Awal';
+    stockField.querySelector('label').textContent = 'Stok Rak Awal';
+
+    const whField = document.getElementById('newWarehouseFields');
+    whField.style.display = 'block';
+    const whInput = whField.querySelector('input[name="warehouse_stock"]');
+    whInput.removeAttribute('readonly');
+    whField.querySelector('label').textContent = 'Stok Gudang Awal';
     
     ['prev1','prev2','prev3'].forEach(id => {
         const el = document.getElementById(id);
@@ -601,13 +618,20 @@ function editProduct(prod) {
     document.getElementById('productFeatured').checked = prod.is_featured == 1;
     document.getElementById('productOnline').checked = (prod.online_visibility || 'show') === 'show';
     
-    // Tampilkan total stok di mode edit (readonly)
+    // Tampilkan stok rak & stok gudang di mode edit (readonly)
     const stockField = document.getElementById('newProductFields');
     stockField.style.display = 'block';
     const stockInput = stockField.querySelector('input[name="stock_qty"]');
-    stockInput.value = prod.total_stock || 0;
+    stockInput.value = prod.rack_stock ?? prod.total_stock ?? 0;
     stockInput.setAttribute('readonly', 'readonly');
-    stockField.querySelector('label').textContent = 'Stok SKU Induk (Total)';
+    stockField.querySelector('label').textContent = 'Stok Rak Toko';
+
+    const whField = document.getElementById('newWarehouseFields');
+    whField.style.display = 'block';
+    const whInput = whField.querySelector('input[name="warehouse_stock"]');
+    whInput.value = prod.warehouse_stock ?? 0;
+    whInput.setAttribute('readonly', 'readonly');
+    whField.querySelector('label').textContent = 'Stok Gudang';
     
     openModal('modalProduct');
 }

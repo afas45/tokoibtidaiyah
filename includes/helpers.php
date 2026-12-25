@@ -127,6 +127,331 @@ function generateOpnameNumber() {
 }
 
 /**
+ * Generate nomor mutasi/transfer stok Gudang <-> Rak Toko unik.
+ * Format: MTF-YYYYMMDD-XXXX
+ */
+function generateTransferNumber() {
+    $db = Database::conn();
+    $prefix = 'MTF-' . date('Ymd') . '-';
+
+    $stmt = $db->prepare("SELECT transfer_number FROM warehouse_transfers WHERE transfer_number LIKE ? ORDER BY id DESC LIMIT 1");
+    $stmt->execute([$prefix . '%']);
+    $last = $stmt->fetchColumn();
+
+    if ($last) {
+        $lastNum = (int)substr($last, -4);
+        $newNum = $lastNum + 1;
+    } else {
+        $newNum = 1;
+    }
+
+    return $prefix . str_pad($newNum, 4, '0', STR_PAD_LEFT);
+}
+
+/**
+ * Generate nomor batch Pesanan Massal unik.
+ * Format: BLK-YYYYMMDD-XXXX
+ */
+function generateBulkOrderNumber() {
+    $db = Database::conn();
+    $prefix = 'BLK-' . date('Ymd') . '-';
+
+    $stmt = $db->prepare("SELECT batch_number FROM bulk_orders WHERE batch_number LIKE ? ORDER BY id DESC LIMIT 1");
+    $stmt->execute([$prefix . '%']);
+    $last = $stmt->fetchColumn();
+
+    if ($last) {
+        $lastNum = (int)substr($last, -4);
+        $newNum = $lastNum + 1;
+    } else {
+        $newNum = 1;
+    }
+
+    return $prefix . str_pad($newNum, 4, '0', STR_PAD_LEFT);
+}
+
+/**
+ * Pastikan skema database untuk fitur Gudang & Rak Toko serta Pesanan Massal sudah tersedia.
+ * Aman dipanggil berulang kali (cached per request dan via settings).
+ */
+function ensureWarehouseSchema(?PDO $db = null): void {
+    static $checked = false;
+    if ($checked) return;
+    $checked = true;
+
+    try {
+        if ($db === null) {
+            $db = Database::conn();
+        }
+
+        $verStmt = $db->prepare("SELECT setting_value FROM settings WHERE setting_key = 'warehouse_schema_version' LIMIT 1");
+        $verStmt->execute();
+        if ((int)$verStmt->fetchColumn() >= 2) {
+            return;
+        }
+
+        if (empty($db->query("SHOW COLUMNS FROM product_variations LIKE 'warehouse_stock'")->fetchAll())) {
+            $db->exec("ALTER TABLE product_variations ADD COLUMN warehouse_stock INT NOT NULL DEFAULT 0 AFTER stock_qty");
+        }
+
+        $db->exec("CREATE TABLE IF NOT EXISTS stock_logs (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            product_variation_id INT NOT NULL,
+            location ENUM('rak','gudang') NOT NULL DEFAULT 'rak',
+            qty_change INT NOT NULL,
+            qty_before INT NOT NULL DEFAULT 0,
+            qty_after INT NOT NULL DEFAULT 0,
+            change_type ENUM('restok','penjualan','adjustment','opname') NOT NULL DEFAULT 'adjustment',
+            note VARCHAR(255),
+            created_by INT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_var_id (product_variation_id),
+            INDEX idx_created_at (created_at)
+        )");
+        if (empty($db->query("SHOW COLUMNS FROM stock_logs LIKE 'location'")->fetchAll())) {
+            $db->exec("ALTER TABLE stock_logs ADD COLUMN location ENUM('rak','gudang') NOT NULL DEFAULT 'rak' AFTER product_variation_id");
+        }
+
+        if (empty($db->query("SHOW COLUMNS FROM stock_opnames LIKE 'location'")->fetchAll())) {
+            $db->exec("ALTER TABLE stock_opnames ADD COLUMN location ENUM('rak','gudang') NOT NULL DEFAULT 'rak' AFTER user_id");
+        }
+
+        if (empty($db->query("SHOW COLUMNS FROM sale_details LIKE 'deducted_rack_qty'")->fetchAll())) {
+            $db->exec("ALTER TABLE sale_details ADD COLUMN deducted_rack_qty INT NOT NULL DEFAULT 0 AFTER qty");
+        }
+        if (empty($db->query("SHOW COLUMNS FROM sale_details LIKE 'deducted_warehouse_qty'")->fetchAll())) {
+            $db->exec("ALTER TABLE sale_details ADD COLUMN deducted_warehouse_qty INT NOT NULL DEFAULT 0 AFTER deducted_rack_qty");
+        }
+
+        if (empty($db->query("SHOW COLUMNS FROM delivery_notes LIKE 'stock_location'")->fetchAll())) {
+            $db->exec("ALTER TABLE delivery_notes ADD COLUMN stock_location ENUM('gudang','rak') NOT NULL DEFAULT 'gudang' AFTER received_date");
+        }
+
+        $db->exec("CREATE TABLE IF NOT EXISTS warehouse_transfers (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            transfer_number VARCHAR(50) NOT NULL UNIQUE,
+            direction ENUM('warehouse_to_shelf','shelf_to_warehouse') NOT NULL,
+            user_id INT NULL,
+            notes VARCHAR(255) NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_created_at (created_at)
+        )");
+
+        $db->exec("CREATE TABLE IF NOT EXISTS warehouse_transfer_items (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            transfer_id INT NOT NULL,
+            product_variation_id INT NOT NULL,
+            qty INT NOT NULL,
+            warehouse_before INT NOT NULL DEFAULT 0,
+            warehouse_after INT NOT NULL DEFAULT 0,
+            shelf_before INT NOT NULL DEFAULT 0,
+            shelf_after INT NOT NULL DEFAULT 0,
+            INDEX idx_transfer_id (transfer_id),
+            INDEX idx_var_id (product_variation_id)
+        )");
+
+        // Tabel Batch Pesanan Massal (v2)
+        $db->exec("CREATE TABLE IF NOT EXISTS bulk_orders (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            batch_number VARCHAR(50) NOT NULL UNIQUE,
+            source_type ENUM('import','manual') NOT NULL DEFAULT 'import',
+            stock_source ENUM('auto_gudang','gudang','rak') NOT NULL DEFAULT 'auto_gudang',
+            customer_count INT NOT NULL DEFAULT 0,
+            total_qty INT NOT NULL DEFAULT 0,
+            total_amount DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+            notes VARCHAR(255) NULL,
+            created_by INT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_created_at (created_at)
+        )");
+
+        if (empty($db->query("SHOW COLUMNS FROM sales LIKE 'bulk_order_id'")->fetchAll())) {
+            $db->exec("ALTER TABLE sales ADD COLUMN bulk_order_id INT NULL AFTER cashier_id");
+            $db->exec("CREATE INDEX idx_sales_bulk_order_id ON sales (bulk_order_id)");
+        }
+
+        // Berikan akses menu_gudang & menu_pesanan_massal ke role Admin (role_id = 2)
+        $db->exec("INSERT IGNORE INTO role_permissions (role_id, permission_key) VALUES (2, 'menu_gudang'), (2, 'menu_pesanan_massal')");
+
+        $db->prepare("INSERT INTO settings (setting_key, setting_value, description) VALUES ('warehouse_schema_version', '2', 'Versi skema stok gudang, rak toko & pesanan massal') ON DUPLICATE KEY UPDATE setting_value = '2'")
+           ->execute();
+    } catch (PDOException $e) {
+        error_log('Warehouse schema migration warning: ' . $e->getMessage());
+    }
+}
+
+/**
+ * Kurangi stok berdasarkan sumber lokasi ('auto_gudang', 'gudang', atau 'rak') secara atomik.
+ * Harus dipanggil di dalam transaksi database.
+ */
+function deductStockBySource(PDO $db, int $variationId, int $qty, string $stockSource, ?int $userId, string $note = ''): array {
+    if ($qty <= 0) {
+        throw new Exception('Qty harus lebih dari 0.');
+    }
+
+    $stmt = $db->prepare("
+        SELECT pv.id, pv.stock_qty, COALESCE(pv.warehouse_stock, 0) AS warehouse_stock,
+               p.name AS product_name, pv.variation_name
+        FROM product_variations pv
+        JOIN products p ON p.id = pv.product_id
+        WHERE pv.id = ?
+        FOR UPDATE
+    ");
+    $stmt->execute([$variationId]);
+    $var = $stmt->fetch();
+    if (!$var) {
+        throw new Exception("Produk tidak ditemukan (ID: {$variationId}).");
+    }
+
+    $rakBefore = (int)$var['stock_qty'];
+    $whBefore = (int)$var['warehouse_stock'];
+    $label = $var['product_name'] . ($var['variation_name'] ? ' (' . $var['variation_name'] . ')' : '');
+
+    $deductWh = 0;
+    $deductRak = 0;
+
+    if ($stockSource === 'gudang') {
+        if ($whBefore < $qty) {
+            throw new Exception("Stok gudang untuk {$label} tidak cukup (butuh {$qty}, tersedia {$whBefore}).");
+        }
+        $deductWh = $qty;
+    } elseif ($stockSource === 'rak') {
+        if ($rakBefore < $qty) {
+            throw new Exception("Stok rak toko untuk {$label} tidak cukup (butuh {$qty}, tersedia {$rakBefore}).");
+        }
+        $deductRak = $qty;
+    } else {
+        // auto_gudang: ambil dari gudang terlebih dahulu, kekurangannya ambil dari rak toko
+        $totalAvail = max(0, $whBefore) + max(0, $rakBefore);
+        if ($totalAvail < $qty) {
+            throw new Exception("Total stok (Gudang + Rak) untuk {$label} tidak cukup (butuh {$qty}, tersedia {$totalAvail}).");
+        }
+        $deductWh = min(max(0, $whBefore), $qty);
+        $deductRak = $qty - $deductWh;
+    }
+
+    $whAfter = $whBefore - $deductWh;
+    $rakAfter = $rakBefore - $deductRak;
+
+    $db->prepare("UPDATE product_variations SET warehouse_stock = ?, stock_qty = ? WHERE id = ?")
+       ->execute([$whAfter, $rakAfter, $variationId]);
+
+    $logStmt = $db->prepare("
+        INSERT INTO stock_logs (product_variation_id, location, qty_change, qty_before, qty_after, change_type, note, created_by)
+        VALUES (?, ?, ?, ?, ?, 'penjualan', ?, ?)
+    ");
+    if ($deductWh > 0) {
+        $logStmt->execute([$variationId, 'gudang', -$deductWh, $whBefore, $whAfter, $note ?: 'Pesanan Massal', $userId]);
+    }
+    if ($deductRak > 0) {
+        $logStmt->execute([$variationId, 'rak', -$deductRak, $rakBefore, $rakAfter, $note ?: 'Pesanan Massal', $userId]);
+    }
+
+    return [
+        'deducted_warehouse_qty' => $deductWh,
+        'deducted_rack_qty' => $deductRak,
+        'product_name' => $var['product_name'],
+        'variation_name' => $var['variation_name'],
+    ];
+}
+
+/**
+ * Pindahkan stok secara atomik antara Gudang dan Rak Toko untuk satu variasi produk.
+ * Harus dipanggil di dalam transaksi database ($db->beginTransaction()).
+ */
+function transferStockItem(PDO $db, int $variationId, int $qty, string $direction, ?int $userId, string $note = '', ?int $transferId = null): array {
+    if ($qty <= 0) {
+        throw new Exception('Jumlah transfer harus lebih dari 0.');
+    }
+    if (!in_array($direction, ['warehouse_to_shelf', 'shelf_to_warehouse'], true)) {
+        throw new Exception('Arah transfer tidak valid.');
+    }
+
+    $stmt = $db->prepare("
+        SELECT pv.id, pv.product_id, pv.stock_qty, COALESCE(pv.warehouse_stock, 0) AS warehouse_stock,
+               p.name AS product_name, pv.variation_name
+        FROM product_variations pv
+        JOIN products p ON p.id = pv.product_id
+        WHERE pv.id = ?
+        FOR UPDATE
+    ");
+    $stmt->execute([$variationId]);
+    $var = $stmt->fetch();
+    if (!$var) {
+        throw new Exception("Produk tidak ditemukan (ID: {$variationId}).");
+    }
+
+    $whBefore = (int)$var['warehouse_stock'];
+    $shBefore = (int)$var['stock_qty'];
+    $label = $var['product_name'] . ($var['variation_name'] ? ' (' . $var['variation_name'] . ')' : '');
+
+    if ($direction === 'warehouse_to_shelf') {
+        if ($whBefore < $qty) {
+            throw new Exception("Stok gudang untuk {$label} tidak cukup (tersedia: {$whBefore}).");
+        }
+        $whAfter = $whBefore - $qty;
+        $shAfter = $shBefore + $qty;
+        $dirLabel = 'Gudang -> Rak Toko';
+    } else {
+        if ($shBefore < $qty) {
+            throw new Exception("Stok rak toko untuk {$label} tidak cukup (tersedia: {$shBefore}).");
+        }
+        $whAfter = $whBefore + $qty;
+        $shAfter = $shBefore - $qty;
+        $dirLabel = 'Rak Toko -> Gudang';
+    }
+
+    $db->prepare("UPDATE product_variations SET warehouse_stock = ?, stock_qty = ? WHERE id = ?")
+       ->execute([$whAfter, $shAfter, $variationId]);
+
+    if ($transferId !== null) {
+        $db->prepare("
+            INSERT INTO warehouse_transfer_items
+            (transfer_id, product_variation_id, qty, warehouse_before, warehouse_after, shelf_before, shelf_after)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        ")->execute([$transferId, $variationId, $qty, $whBefore, $whAfter, $shBefore, $shAfter]);
+    }
+
+    $logNote = $dirLabel . ($note !== '' ? ': ' . $note : '');
+    $logStmt = $db->prepare("
+        INSERT INTO stock_logs (product_variation_id, location, qty_change, qty_before, qty_after, change_type, note, created_by)
+        VALUES (?, ?, ?, ?, ?, 'adjustment', ?, ?)
+    ");
+    $logStmt->execute([$variationId, 'gudang', $whAfter - $whBefore, $whBefore, $whAfter, $logNote, $userId]);
+    $logStmt->execute([$variationId, 'rak', $shAfter - $shBefore, $shBefore, $shAfter, $logNote, $userId]);
+
+    return [
+        'variation_id' => $variationId,
+        'label' => $label,
+        'warehouse_before' => $whBefore,
+        'warehouse_after' => $whAfter,
+        'shelf_before' => $shBefore,
+        'shelf_after' => $shAfter,
+    ];
+}
+
+/**
+ * Kembalikan stok dari item penjualan ke Rak Toko / Gudang sesuai asal pengurangan.
+ */
+function restoreSaleItemStock(PDO $db, array $saleDetail): void {
+    $varId = (int)($saleDetail['product_variation_id'] ?? 0);
+    if ($varId <= 0) return;
+
+    $deductedRack = (int)($saleDetail['deducted_rack_qty'] ?? 0);
+    $deductedWh = (int)($saleDetail['deducted_warehouse_qty'] ?? 0);
+    $qty = (int)($saleDetail['qty'] ?? 0);
+
+    if ($deductedRack > 0 || $deductedWh > 0) {
+        $db->prepare("UPDATE product_variations SET stock_qty = stock_qty + ?, warehouse_stock = COALESCE(warehouse_stock, 0) + ? WHERE id = ?")
+           ->execute([$deductedRack, $deductedWh, $varId]);
+    } elseif ($qty > 0) {
+        // Fallback untuk transaksi lama sebelum pemisahan stok gudang & rak
+        $db->prepare("UPDATE product_variations SET stock_qty = stock_qty + ? WHERE id = ?")
+           ->execute([$qty, $varId]);
+    }
+}
+
+/**
  * Sanitasi input pengguna
  */
 function sanitize($input) {
